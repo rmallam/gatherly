@@ -14,9 +14,9 @@ appId: com.guestscanner.app
 
 # Enter credentials
 - tapOn: "Email Address"
-- inputText: "test@example.com"
+- inputText: "test-admin@example.com"
 - tapOn: "Password"
-- inputText: "Test@1234"
+- inputText: "REDACTED_TEST_PASSWORD"
 
 # Submit login
 - tapOn: "Sign In"
