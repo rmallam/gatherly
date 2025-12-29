@@ -5,11 +5,13 @@ appId: com.guestscanner.app
 - clearState
 
 # Login
-- tapOn: "Email"
+- tapOn:
+    text: "your@email.com"
 - inputText: "test-admin@example.com"
-- tapOn: "Password"
+- tapOn:
+    text: "Enter your password"
 - inputText: "REDACTED_TEST_PASSWORD"
-- tapOn: "Login"
+- tapOn: "Sign In"
 - waitForAnimationToEnd
 
 # Go to profile
