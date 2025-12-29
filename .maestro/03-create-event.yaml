@@ -4,12 +4,19 @@ appId: com.guestscanner.app
 - launchApp
 - clearState
 
+# Handle notification permission if it appears
+- runFlow:
+    when:
+      visible: "Allow"
+    commands:
+      - tapOn: "Allow"
+
 # Login first
 - tapOn: "Email"
 - inputText: "test-admin@example.com"
 - tapOn: "Password"
 - inputText: "REDACTED_TEST_PASSWORD"
-- tapOn: "Login"
+- tapOn: "Sign In"
 - waitForAnimationToEnd
 
 # Create new event
