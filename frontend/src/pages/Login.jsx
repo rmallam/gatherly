@@ -306,6 +306,22 @@ const Login = () => {
                                     required
                                 />
                             </div>
+                            <div style={{ marginTop: '0.5rem', textAlign: 'right' }}>
+                                <Link
+                                    to="/forgot-password"
+                                    style={{
+                                        color: 'var(--primary)',
+                                        fontSize: '0.875rem',
+                                        fontWeight: 600,
+                                        textDecoration: 'none',
+                                        transition: 'opacity 0.2s'
+                                    }}
+                                    onMouseEnter={(e) => e.target.style.opacity = '0.8'}
+                                    onMouseLeave={(e) => e.target.style.opacity = '1'}
+                                >
+                                    Forgot Password?
+                                </Link>
+                            </div>
                         </div>
 
                         <button
