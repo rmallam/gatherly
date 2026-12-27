@@ -35,6 +35,8 @@ jobs:
     
     - name: Setup Android SDK
       uses: android-actions/setup-android@v3
+      with:
+        packages: 'platform-tools'
     
     - name: Install frontend dependencies
       working-directory: ./frontend
@@ -43,6 +45,8 @@ jobs:
     - name: Build frontend
       working-directory: ./frontend
       env:
+        VITE_API_URL: https://events.hosteze.app/api
+        VITE_APP_URL: https://events.hosteze.app
         VITE_GOOGLE_MAPS_API_KEY: ${{ secrets.VITE_GOOGLE_MAPS_API_KEY }}
         # RevenueCat PUBLIC SDK key for Google Play. .env.production is gitignored,
         # so without this the build used to fall back to a test key, and the
@@ -129,16 +133,76 @@ jobs:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     # --- GOOGLE PLAY STORE UPLOAD ---
-    # To enable automatic Play Store uploads, uncomment the following block
-    # and add a new GitHub Secret called PLAYSTORE_SERVICE_ACCOUNT_JSON
-    # containing the JSON key of a Google Cloud Service Account with Play Console permissions.
-    # 
-    # - name: Upload to Google Play
-    #   if: startsWith(github.ref, 'refs/tags/v')
-    #   uses: r0adkll/upload-google-play@v1
-    #   with:
-    #     serviceAccountJsonPlainText: ${{ secrets.PLAYSTORE_SERVICE_ACCOUNT_JSON }}
-    #     packageName: com.hosteze.app
-    #     releaseFiles: frontend/android/app/build/outputs/bundle/release/app-release.aab
-    #     track: production # or internal, alpha, beta
-    #     status: completed
+    - name: Upload Signed AAB to Google Play Production
+      if: startsWith(github.ref, 'refs/tags/v')
+      env:
+        PLAYSTORE_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAYSTORE_SERVICE_ACCOUNT_JSON }}
+        GITHUB_REF_NAME: ${{ github.ref_name }}
+      run: |
+        mkdir -p /tmp/play-upload && cd /tmp/play-upload
+        npm init -y >/dev/null 2>&1
+        npm install googleapis@144 --no-audit --no-fund >/dev/null 2>&1
+        node - <<'EOF'
+        const fs = require('fs');
+        const { google } = require('googleapis');
+
+        const PACKAGE_NAME = 'com.hosteze.app';
+        const AAB_PATH = `${process.env.GITHUB_WORKSPACE}/frontend/android/app/build/outputs/bundle/release/app-release.aab`;
+        const versionName = (process.env.GITHUB_REF_NAME || '').replace(/^v/, '') || '1.9.0';
+
+        (async () => {
+          if (!process.env.PLAYSTORE_SERVICE_ACCOUNT_JSON) {
+            throw new Error('PLAYSTORE_SERVICE_ACCOUNT_JSON secret is not configured');
+          }
+          const credentials = JSON.parse(process.env.PLAYSTORE_SERVICE_ACCOUNT_JSON);
+          const auth = new google.auth.GoogleAuth({
+            credentials,
+            scopes: ['https://www.googleapis.com/auth/androidpublisher'],
+          });
+          const pub = google.androidpublisher({ version: 'v3', auth: await auth.getClient() });
+
+          console.log(`Creating Play Store edit for ${PACKAGE_NAME}...`);
+          const edit = await pub.edits.insert({ packageName: PACKAGE_NAME });
+          const editId = edit.data.id;
+
+          console.log(`Uploading signed bundle ${AAB_PATH}...`);
+          const uploadRes = await pub.edits.bundles.upload({
+            packageName: PACKAGE_NAME,
+            editId,
+            media: {
+              mimeType: 'application/octet-stream',
+              body: fs.createReadStream(AAB_PATH),
+            },
+          });
+          const versionCode = String(uploadRes.data.versionCode);
+          console.log(`Uploaded versionCode=${versionCode}`);
+
+          await pub.edits.tracks.update({
+            packageName: PACKAGE_NAME,
+            editId,
+            track: 'production',
+            requestBody: {
+              track: 'production',
+              releases: [
+                {
+                  name: `${versionCode} (${versionName})`,
+                  versionCodes: [versionCode],
+                  status: 'completed',
+                  releaseNotes: [
+                    {
+                      language: 'en-AU',
+                      text: '• New AI Invite Studio with 12 designer themes & custom AI artwork\n• 10-second open-link WhatsApp group RSVPs (+1s & dietary preferences)\n• Interactive guest song requests, potluck board & instant VIP QR pass\n• Rich dynamic poster previews when sharing invite links',
+                    },
+                  ],
+                },
+              ],
+            },
+          });
+
+          const commitRes = await pub.edits.commit({ packageName: PACKAGE_NAME, editId });
+          console.log('Successfully published to Google Play Production:', commitRes.data.id);
+        })().catch((err) => {
+          console.error('Google Play upload failed:', err.response?.data || err.message);
+          process.exit(1);
+        });
+        EOF

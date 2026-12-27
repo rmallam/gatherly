@@ -1,8 +1,6 @@
 name: Maestro E2E Tests
 
 on:
-  push:
-    branches: [ main ]
   pull_request:
     branches: [ main ]
   workflow_dispatch: # Allow manual triggering
@@ -10,9 +8,8 @@ on:
 jobs:
   maestro-test:
     name: Run Maestro UI Tests
-    # MacOS runner is strictly required for Android Emulator hardware acceleration (Nested Virtualization)
-    # Using macos-13 explicitly because it runs on Intel processors. macos-14 (M1 Apple Silicon) times out when trying to boot x86_64 emulators.
-    runs-on: macos-13
+    # Apple Silicon macos-15 runner (macos-13 Intel runners were retired by GitHub)
+    runs-on: macos-15
     
     steps:
     - name: Checkout code
@@ -70,7 +67,7 @@ jobs:
       with:
         api-level: 33
         target: google_apis
-        arch: x86_64
+        arch: arm64-v8a
         profile: pixel_6
         force-avd-creation: false
         emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
