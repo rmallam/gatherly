@@ -1,0 +1,196 @@
+.public-invite-shell {
+    position: relative;
+    min-height: 100vh;
+    padding: 1.5rem 1rem 4rem;
+    overflow-x: hidden;
+    box-sizing: border-box;
+}
+
+.public-invite-ambient {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    z-index: 0;
+}
+
+.public-invite-particle {
+    position: absolute;
+    font-size: 1.45rem;
+    opacity: 0.24;
+    animation: inviteFloat 11s ease-in-out infinite;
+    user-select: none;
+}
+
+@keyframes inviteFloat {
+    0%, 100% {
+        transform: translateY(0) rotate(0deg) scale(1);
+    }
+    50% {
+        transform: translateY(-22px) rotate(10deg) scale(1.08);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .public-invite-particle {
+        animation: none;
+    }
+}
+
+.public-invite-container {
+    position: relative;
+    z-index: 1;
+    max-width: 480px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+}
+
+.public-invite-hero {
+    position: relative;
+    border-radius: 26px;
+    padding: 2.25rem 1.5rem 1.85rem;
+    text-align: center;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+}
+
+.public-invite-hero-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        180deg,
+        rgba(5, 8, 20, 0.46) 0%,
+        rgba(5, 8, 20, 0.68) 54%,
+        rgba(5, 8, 20, 0.9) 100%
+    );
+    pointer-events: none;
+}
+
+.public-invite-glass-card {
+    border-radius: 22px;
+    padding: 1.35rem;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.22);
+}
+
+.public-utility-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 0.55rem;
+}
+
+.public-utility-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    min-height: 46px;
+    padding: 0.55rem 0.75rem;
+    border-radius: 13px;
+    font-size: 0.82rem;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+    transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.public-utility-pill:hover {
+    transform: translateY(-1px);
+}
+
+.public-rsvp-choices {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0.55rem;
+}
+
+.public-rsvp-choice-btn {
+    min-height: 52px;
+    padding: 0.6rem 0.4rem;
+    border-radius: 14px;
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 800;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.15rem;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.public-rsvp-choice-btn:hover {
+    transform: translateY(-1px);
+}
+
+.public-invite-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.public-invite-field label {
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.public-invite-input {
+    width: 100%;
+    font: inherit;
+    font-size: max(1rem, 0.95rem);
+    min-height: 48px;
+    padding: 0.65rem 0.85rem;
+    border-radius: 12px;
+    box-sizing: border-box;
+}
+
+.public-invite-input:user-invalid {
+    border-color: #ef4444 !important;
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.25);
+}
+
+.public-invite-shell button:focus-visible,
+.public-invite-shell a:focus-visible,
+.public-invite-shell input:focus-visible {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+.dietary-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+}
+
+.dietary-chip {
+    min-height: 36px;
+    padding: 0.35rem 0.7rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.attendee-avatar-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
+.attendee-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.75rem;
+    font-weight: 800;
+    flex-shrink: 0;
+}

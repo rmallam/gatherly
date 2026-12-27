@@ -1,0 +1,248 @@
+/* Native <dialog> modal styling following Modern Web Guidance */
+.invite-studio-dialog {
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 22px;
+    background: #0f172a;
+    color: #f8fafc;
+    max-width: 960px;
+    width: calc(100% - 1.5rem);
+    max-height: 92vh;
+    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.65);
+    overflow: hidden;
+}
+
+.invite-studio-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.invite-studio-dialog:modal {
+    overscroll-behavior: contain;
+}
+
+.invite-studio-dialog::backdrop {
+    background: rgba(3, 7, 18, 0.82);
+    backdrop-filter: blur(8px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+}
+
+.invite-studio-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 1rem 1.25rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(15, 23, 42, 0.96);
+}
+
+.invite-studio-body {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
+    padding: 1.25rem;
+    overflow-y: auto;
+    flex: 1;
+}
+
+@media (min-width: 820px) {
+    .invite-studio-body {
+        grid-template-columns: 370px 1fr;
+        align-items: start;
+    }
+}
+
+.invite-preview-card {
+    position: relative;
+    border-radius: 20px;
+    padding: 1.75rem 1.35rem;
+    min-height: 430px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    text-align: center;
+    overflow: hidden;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.4);
+    transition: background 0.3s ease, border-color 0.3s ease;
+}
+
+.invite-preview-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+        180deg,
+        rgba(5, 8, 20, 0.5) 0%,
+        rgba(5, 8, 20, 0.68) 55%,
+        rgba(5, 8, 20, 0.88) 100%
+    );
+    pointer-events: none;
+}
+
+.invite-studio-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 1.1rem;
+}
+
+.invite-fieldset {
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 14px;
+    padding: 0.85rem 1rem 1rem;
+    margin: 0;
+    background: rgba(30, 41, 59, 0.45);
+}
+
+.invite-fieldset legend {
+    padding: 0 0.4rem;
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #cbd5e1;
+}
+
+.invite-tone-radios {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0.5rem;
+    margin-top: 0.35rem;
+}
+
+.invite-tone-option {
+    position: relative;
+}
+
+.invite-tone-option input[type="radio"] {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+}
+
+.invite-tone-option label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    padding: 0.4rem 0.5rem;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(15, 23, 42, 0.7);
+    color: #cbd5e1;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: all 0.15s ease;
+}
+
+.invite-tone-option input[type="radio"]:checked + label {
+    background: rgba(139, 92, 246, 0.25);
+    border-color: #a855f7;
+    color: #ffffff;
+    box-shadow: 0 0 0 1px #a855f7;
+}
+
+.invite-tone-option input[type="radio"]:focus-visible + label {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+.invite-theme-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    gap: 0.55rem;
+}
+
+.invite-theme-swatch {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.3rem;
+    padding: 0.55rem;
+    min-height: 58px;
+    border-radius: 12px;
+    border: 1.5px solid rgba(255, 255, 255, 0.12);
+    background: rgba(15, 23, 42, 0.75);
+    color: #f1f5f9;
+    cursor: pointer;
+    text-align: left;
+    transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.invite-theme-swatch:hover {
+    transform: translateY(-1px);
+    border-color: rgba(255, 255, 255, 0.35);
+}
+
+.invite-theme-swatch.is-selected {
+    border-color: #a855f7;
+    box-shadow: 0 0 0 2px rgba(168, 85, 247, 0.45);
+}
+
+.invite-theme-swatch:focus-visible,
+.invite-studio-dialog button:focus-visible,
+.invite-studio-dialog input:focus-visible,
+.invite-studio-dialog textarea:focus-visible {
+    outline: 3px solid #38bdf8;
+    outline-offset: 2px;
+}
+
+.invite-studio-input {
+    width: 100%;
+    font: inherit;
+    font-size: max(1rem, 0.95rem);
+    min-height: 48px;
+    padding: 0.65rem 0.85rem;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(15, 23, 42, 0.85);
+    color: #f8fafc;
+    box-sizing: border-box;
+}
+
+.invite-perk-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+}
+
+@media (min-width: 560px) {
+    .invite-perk-grid {
+        grid-template-columns: 1fr 1fr;
+    }
+}
+
+.invite-perk-label {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 44px;
+    padding: 0.45rem 0.65rem;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.84rem;
+    color: #e2e8f0;
+    cursor: pointer;
+}
+
+.invite-perk-label input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    accent-color: #a855f7;
+    flex-shrink: 0;
+}
+
+.invite-studio-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding: 0.95rem 1.25rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(15, 23, 42, 0.98);
+}

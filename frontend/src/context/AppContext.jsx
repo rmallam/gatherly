@@ -647,95 +647,104 @@ export const AppProvider = ({ children }) => {
     };
 
     const fetchPublicEvent = async (eventId, guestId) => {
-        const guestEvents = localStorage.getItem('guestEvents');
-        if (guestEvents) {
-            const events = JSON.parse(guestEvents);
-            const event = events.find(e => e.id === eventId);
-            if (event) {
-                return {
-                    id: event.id,
-                    title: event.title,
-                    venue: event.venue,
-                    date: event.date,
-                    time: event.time,
-                    description: event.description
-                };
-            }
-        }
-
         try {
             const url = guestId
-                ? `${API_URL}/public/events/${eventId}?guest=${guestId}`
-                : `${API_URL}/public/events/${eventId}`;
+                ? `${API_URL}/public/events/${encodeURIComponent(eventId)}?guest=${encodeURIComponent(guestId)}`
+                : `${API_URL}/public/events/${encodeURIComponent(eventId)}`;
 
             const res = await fetch(url);
             if (res.ok) {
                 return await res.json();
             }
         } catch (err) {
-            console.error('Failed to fetch public event:', err);
+            console.error('Failed to fetch public event from API:', err);
+        }
+
+        const guestEvents = localStorage.getItem('guestEvents');
+        if (guestEvents) {
+            const localEvents = JSON.parse(guestEvents);
+            const localEv = localEvents.find(e => e.id === eventId);
+            if (localEv) {
+                return {
+                    id: localEv.id,
+                    title: localEv.title,
+                    venue: localEv.venue,
+                    date: localEv.date,
+                    time: localEv.time,
+                    description: localEv.description,
+                    inviteDesign: localEv.inviteDesign || {},
+                };
+            }
         }
 
         throw new Error('Event not found');
     };
 
     const submitPublicRSVP = async (eventId, rsvpData) => {
-        const guestEvents = localStorage.getItem('guestEvents');
-        if (guestEvents) {
-            const events = JSON.parse(guestEvents);
-            const eventIndex = events.findIndex(e => e.id === eventId);
-
-            if (eventIndex !== -1) {
-                const event = events[eventIndex];
-
-                let guest = event.guests.find(g =>
-                    (rsvpData.phone && g.phone === rsvpData.phone) ||
-                    (rsvpData.email && g.email === rsvpData.email)
-                );
-
-                if (guest) {
-                    guest.rsvp = rsvpData.response === 'yes' ? true : rsvpData.response === 'no' ? false : null;
-                    guest.rsvpTime = new Date().toISOString();
-                    guest.plusOnes = rsvpData.plusOnes || 0;
-                    guest.dietaryRestrictions = rsvpData.dietaryRestrictions || '';
-                } else {
-                    const newGuest = {
-                        id: Date.now().toString(),
-                        name: rsvpData.name,
-                        phone: rsvpData.phone || '',
-                        email: rsvpData.email || '',
-                        rsvp: rsvpData.response === 'yes' ? true : rsvpData.response === 'no' ? false : null,
-                        rsvpTime: new Date().toISOString(),
-                        plusOnes: rsvpData.plusOnes || 0,
-                        dietaryRestrictions: rsvpData.dietaryRestrictions || '',
-                        addedAt: new Date().toISOString(),
-                        attended: false,
-                        attendedCount: 0,
-                        source: 'public_invitation'
-                    };
-                    event.guests.push(newGuest);
-                }
-
-                localStorage.setItem('guestEvents', JSON.stringify(events));
-                return { success: true, message: 'RSVP submitted successfully' };
-            }
-        }
-
+        let apiError = null;
         try {
-            const res = await fetch(`${API_URL}/public/events/${eventId}/rsvp`, {
+            const res = await fetch(`${API_URL}/public/events/${encodeURIComponent(eventId)}/rsvp`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(rsvpData)
             });
 
+            const body = await res.json().catch(() => ({}));
             if (res.ok) {
-                return await res.json();
+                return body;
             }
+            apiError = body.error || 'Failed to submit RSVP';
         } catch (err) {
-            console.error('Failed to submit RSVP:', err);
+            console.error('Failed to submit RSVP to API:', err);
         }
 
-        throw new Error('Failed to submit RSVP');
+        const guestEvents = localStorage.getItem('guestEvents');
+        if (guestEvents) {
+            const localEvents = JSON.parse(guestEvents);
+            const eventIndex = localEvents.findIndex(e => e.id === eventId);
+
+            if (eventIndex !== -1) {
+                const ev = localEvents[eventIndex];
+                const isGoing = rsvpData.response === 'yes' || rsvpData.response === 'going' || rsvpData.response === true;
+                const isDeclined = rsvpData.response === 'no' || rsvpData.response === 'declined' || rsvpData.response === false;
+                const rsvpBool = isGoing ? true : isDeclined ? false : null;
+
+                let guest = ev.guests.find(g =>
+                    (rsvpData.phone && g.phone === rsvpData.phone) ||
+                    (rsvpData.email && g.email === rsvpData.email)
+                );
+
+                if (guest) {
+                    guest.rsvp = rsvpBool;
+                    guest.rsvp_status = isGoing ? 'going' : isDeclined ? 'declined' : 'maybe';
+                    guest.rsvpTime = new Date().toISOString();
+                    guest.expected_party_size = rsvpData.partySize || rsvpData.plusOnes || 1;
+                    guest.dietary_restrictions = rsvpData.dietaryRestrictions || '';
+                } else {
+                    guest = {
+                        id: Date.now().toString(),
+                        name: rsvpData.name,
+                        phone: rsvpData.phone || '',
+                        email: rsvpData.email || '',
+                        rsvp: rsvpBool,
+                        rsvp_status: isGoing ? 'going' : isDeclined ? 'declined' : 'maybe',
+                        rsvpTime: new Date().toISOString(),
+                        expected_party_size: rsvpData.partySize || rsvpData.plusOnes || 1,
+                        dietary_restrictions: rsvpData.dietaryRestrictions || '',
+                        addedAt: new Date().toISOString(),
+                        attended: false,
+                        attendedCount: 0,
+                        source: 'public_invitation'
+                    };
+                    ev.guests.push(guest);
+                }
+
+                localStorage.setItem('guestEvents', JSON.stringify(localEvents));
+                return { success: true, message: 'RSVP submitted successfully', guest };
+            }
+        }
+
+        throw new Error(apiError || 'Failed to submit RSVP');
     };
 
     return (

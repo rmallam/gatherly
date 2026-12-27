@@ -1,57 +1,133 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useState, useEffect, useId } from 'react';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import confetti from 'canvas-confetti';
 import { useApp } from '../context/AppContext';
 import { FEATURES } from '../config/features';
 import GalleryTab from '../components/tabs/GalleryTab';
 import QRGenerator from '../components/QRGenerator';
-import { Calendar, Clock, MapPin, Loader, ArrowLeft, CheckCircle, XCircle, Sparkles, Image as ImageIcon, X } from 'lucide-react';
+import API_URL from '../config/api';
+import {
+    getInviteTheme,
+    buildGoogleCalendarUrl,
+    downloadIcsCalendarFile,
+} from '../utils/inviteThemes';
+import {
+    Calendar,
+    Clock,
+    MapPin,
+    Loader,
+    ArrowLeft,
+    Sparkles,
+    Image as ImageIcon,
+    X,
+    Music,
+    Utensils,
+    Users,
+    Download,
+    CheckCircle2,
+    Edit3,
+} from 'lucide-react';
+import './PublicInvitation.css';
 
-// The public event payload carries the venue in different shapes depending on
-// how the host entered it: a top-level `venue`, `data.venue` (the Venue tab),
-// or just the flat `location` string. Normalise so the address always shows.
+const DIETARY_PRESETS = ['None', 'Vegetarian', 'Vegan', 'Halal', 'Gluten-Free', 'Nut Allergy'];
+
+const PARTICLE_SLOTS = [
+    { top: '7%', left: '8%', delay: '0s' },
+    { top: '14%', right: '9%', delay: '1.8s' },
+    { top: '38%', left: '5%', delay: '3.2s' },
+    { top: '52%', right: '7%', delay: '0.9s' },
+    { top: '76%', left: '10%', delay: '2.5s' },
+    { top: '84%', right: '11%', delay: '4.1s' },
+];
+
 function getVenue(event) {
     if (!event) return null;
     const v = event.venue || event.data?.venue || null;
     const name = (v?.name || '').trim();
     const address = (v?.address || event.location || '').trim();
     if (!name && !address) return null;
-    // If the address already begins with the name, show it once rather than
-    // "8 Halifax Ct" over "8 Halifax Ct, Point Cook…".
     if (name && address.toLowerCase().startsWith(name.toLowerCase())) return { name: '', address };
     return { name, address };
 }
 
+function fireCelebrationConfetti() {
+    try {
+        if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+            return;
+        }
+        confetti({
+            particleCount: 70,
+            spread: 68,
+            origin: { y: 0.65 },
+        });
+    } catch {
+        // Ignore in headless/jsdom environments
+    }
+}
+
 const PublicInvitation = () => {
     const { id } = useParams();
-    const [searchParams] = useSearchParams();
-    const guestId = searchParams.get('guest');
+    const [searchParams, setSearchParams] = useSearchParams();
+    const urlGuestId = searchParams.get('guest');
+    const uid = useId();
 
     const navigate = useNavigate();
-    const { fetchPublicEvent, publicRsvpGuest } = useApp();
+    const { fetchPublicEvent, submitPublicRSVP } = useApp();
 
     const [event, setEvent] = useState(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [guest, setGuest] = useState(null);
-    const [isRSVPing, setIsRSVPing] = useState(false);
-    const [rsvpSuccess, setRsvpSuccess] = useState(false);
     const [showGallery, setShowGallery] = useState(false);
-    const venue = getVenue(event);
+
+    // Interactive RSVP form state
+    const [selectedChoice, setSelectedChoice] = useState(null); // 'going' | 'maybe' | 'declined'
+    const [guestName, setGuestName] = useState('');
+    const [guestPhone, setGuestPhone] = useState('');
+    const [partySize, setPartySize] = useState(1);
+    const [dietary, setDietary] = useState('None');
+    const [guestNote, setGuestNote] = useState('');
+    const [songRequest, setSongRequest] = useState('');
+    const [bringingItem, setBringingItem] = useState('');
+
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [feedbackBanner, setFeedbackBanner] = useState('');
+    const [formError, setFormError] = useState('');
+    const [editingExtras, setEditingExtras] = useState(false);
+
+    const storageKey = `hosteze_rsvp_guest_${id}`;
 
     useEffect(() => {
         loadEvent();
-    }, [id, guestId]);
+    }, [id, urlGuestId]);
+
+    const hydrateGuestForm = (g) => {
+        if (!g) return;
+        const resolvedStatus =
+            g.rsvp_status || (g.rsvp === true ? 'going' : g.rsvp === false ? 'declined' : null);
+        setSelectedChoice(resolvedStatus);
+        setGuestName(g.name || '');
+        setGuestPhone(g.phone || '');
+        setPartySize(Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1));
+        setDietary(g.dietary_restrictions || 'None');
+        setGuestNote(g.guest_note || '');
+        setSongRequest(g.song_request || '');
+        setBringingItem(g.bringing_item || '');
+    };
 
     const loadEvent = async () => {
         try {
-            const eventData = await fetchPublicEvent(id, guestId);
+            let effectiveGuestId = urlGuestId;
+            if (!effectiveGuestId && typeof window !== 'undefined') {
+                effectiveGuestId = window.localStorage?.getItem?.(storageKey) || null;
+            }
+
+            const eventData = await fetchPublicEvent(id, effectiveGuestId);
             setEvent(eventData);
 
             if (eventData.currentUserGuest) {
-                console.log('Guest found:', eventData.currentUserGuest);
                 setGuest(eventData.currentUserGuest);
-            } else {
-                console.log('No guest found in event data. Query param:', guestId);
+                hydrateGuestForm(eventData.currentUserGuest);
             }
         } catch (err) {
             setError('Event not found');
@@ -60,31 +136,128 @@ const PublicInvitation = () => {
         }
     };
 
-    const handleRSVP = async (response) => {
-        if (!guest || !publicRsvpGuest) return;
+    const submitRsvpPayload = async (choiceOverride = null) => {
+        const activeChoice = choiceOverride || selectedChoice;
+        if (!activeChoice) return;
 
-        setIsRSVPing(true);
+        const trimmedName = (guestName || guest?.name || '').trim();
+        if (!guest && !trimmedName) {
+            setFormError('Please enter your name to claim your RSVP & QR ticket.');
+            return;
+        }
+
+        setIsSubmitting(true);
+        setFormError('');
         try {
-            await publicRsvpGuest(id, guest.id, response);
+            const payload = {
+                guestId: guest?.id || undefined,
+                name: trimmedName || guest?.name,
+                phone: guestPhone.trim() || guest?.phone || undefined,
+                response: activeChoice,
+                partySize: activeChoice === 'declined' ? 1 : partySize,
+                dietaryRestrictions: dietary && dietary !== 'None' ? dietary : null,
+                note: guestNote.trim() || null,
+                songRequest: songRequest.trim() || null,
+                bringingItem: bringingItem.trim() || null,
+            };
 
-            setGuest(prev => ({
-                ...prev,
-                rsvp: response,
-                rsvpTime: new Date().toISOString()
-            }));
-            setRsvpSuccess(true);
-            setTimeout(() => setRsvpSuccess(false), 3000);
+            const res = await submitPublicRSVP(id, payload);
+            const savedGuest = res?.guest || {
+                ...(guest || {}),
+                id: guest?.id || Date.now().toString(),
+                name: payload.name,
+                phone: payload.phone,
+                rsvp: activeChoice === 'going' ? true : activeChoice === 'declined' ? false : null,
+                rsvp_status: activeChoice,
+                expected_party_size: payload.partySize,
+                dietary_restrictions: payload.dietaryRestrictions,
+                guest_note: payload.note,
+                song_request: payload.songRequest,
+                bringing_item: payload.bringingItem,
+            };
+
+            setGuest(savedGuest);
+            hydrateGuestForm(savedGuest);
+            setEditingExtras(false);
+
+            if (typeof window !== 'undefined' && savedGuest.id) {
+                window.localStorage?.setItem?.(storageKey, savedGuest.id);
+                if (!urlGuestId) {
+                    setSearchParams({ guest: savedGuest.id }, { replace: true });
+                }
+            }
+
+            if (activeChoice === 'going') {
+                fireCelebrationConfetti();
+                setFeedbackBanner("🎉 You're on the list! Your QR entry pass is ready below.");
+            } else if (activeChoice === 'maybe') {
+                setFeedbackBanner("✨ Marked as Maybe! Update anytime from this link.");
+            } else {
+                setFeedbackBanner("Thanks for letting the host know! Changed your mind? Update anytime.");
+            }
+
+            // Refresh live social proof counts & playlist
+            const refreshed = await fetchPublicEvent(id, savedGuest.id).catch(() => null);
+            if (refreshed) {
+                setEvent(refreshed);
+            }
         } catch (err) {
-            alert('Failed to update RSVP. Please try again.');
+            setFormError(err.message || 'Could not save RSVP. Please try again.');
         } finally {
-            setIsRSVPing(false);
+            setIsSubmitting(false);
+        }
+    };
+
+    const handleChoiceClick = async (choice) => {
+        setSelectedChoice(choice);
+        setFormError('');
+        // If this is a pre-invited guest link (?guest=...) who already has a name, 1-tap saves immediately!
+        if (guest?.id && guest?.name && !editingExtras) {
+            await submitRsvpPayload(choice);
+        }
+    };
+
+    const handleFormSubmit = async (e) => {
+        e.preventDefault();
+        await submitRsvpPayload();
+    };
+
+    const handleExtrasQuickSave = async (e) => {
+        e.preventDefault();
+        if (!guest?.id) return;
+        setIsSubmitting(true);
+        setFormError('');
+        try {
+            const res = await fetch(`${API_URL}/public/events/${id}/guests/${guest.id}/extras`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    partySize,
+                    dietaryRestrictions: dietary && dietary !== 'None' ? dietary : null,
+                    note: guestNote.trim() || null,
+                    songRequest: songRequest.trim() || null,
+                    bringingItem: bringingItem.trim() || null,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Failed to save preferences');
+
+            setGuest(data.guest);
+            setEditingExtras(false);
+            setFeedbackBanner('✨ Preferences & party perks updated!');
+            const refreshed = await fetchPublicEvent(id, guest.id).catch(() => null);
+            if (refreshed) setEvent(refreshed);
+        } catch (err) {
+            setFormError(err.message);
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
     if (loading) {
         return (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: 'var(--bg-primary)' }}>
-                <Loader size={48} style={{ color: 'var(--primary)', animation: 'spin 1s linear infinite' }} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', background: '#090618' }}>
+                <Loader size={44} style={{ color: '#a855f7', animation: 'spin 1s linear infinite' }} />
             </div>
         );
     }
@@ -92,91 +265,1090 @@ const PublicInvitation = () => {
     if (error && !event) {
         return (
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '100vh', padding: '2rem', textAlign: 'center', background: 'var(--bg-primary)' }}>
-                <h2 style={{ fontSize: '1.875rem', fontWeight: 700, marginBottom: '1rem', color: 'var(--text-primary)' }}>Oops!</h2>
+                <h1 style={{ fontSize: '1.875rem', fontWeight: 700, marginBottom: '0.75rem', color: 'var(--text-primary)' }}>Invitation Not Found</h1>
                 <p style={{ color: 'var(--text-secondary)', marginBottom: '1.5rem' }}>{error}</p>
-                <button onClick={() => navigate('/')} className="btn btn-primary">
+                <button type="button" onClick={() => navigate('/')} className="btn btn-primary">
                     <ArrowLeft size={16} /> Go Home
                 </button>
             </div>
         );
     }
 
-    const rsvpStatus = guest?.rsvp;
+    const design = event.inviteDesign || event.data?.inviteDesign || {};
+    const theme = getInviteTheme(design.themeId);
+    const perks = {
+        allowOpenRsvp: design.guestPerks?.allowOpenRsvp !== false,
+        askDietary: design.guestPerks?.askDietary !== false,
+        enableSongRequests: design.guestPerks?.enableSongRequests !== false,
+        enablePotluck: Boolean(design.guestPerks?.enablePotluck),
+        showGuestWall: design.guestPerks?.showGuestWall !== false,
+    };
+
+    const venue = getVenue(event);
+    const emojis = design.floatingEmojis?.length ? design.floatingEmojis : theme.emojis;
+    const hasBackdrop = Boolean(design.backdropUrl);
+    const socialProof = event.socialProof || {
+        goingCount: 0,
+        maybeCount: 0,
+        attendees: [],
+        playlist: [],
+        potluckList: [],
+    };
+
+    const currentStatus =
+        guest?.rsvp_status ||
+        (guest?.rsvp === true ? 'going' : guest?.rsvp === false ? 'declined' : null);
+    const hasCompletedRsvp = Boolean(guest?.id && currentStatus);
+
+    const cardSurfaceStyle = {
+        background: theme.cardBg,
+        border: `1px solid ${theme.cardBorder}`,
+        color: theme.textPrimary,
+        fontFamily: theme.bodyFont,
+    };
+
+    const inputStyle = {
+        background: theme.isLight ? 'rgba(255,255,255,0.95)' : 'rgba(9, 13, 28, 0.72)',
+        border: `1px solid ${theme.cardBorder}`,
+        color: theme.textPrimary,
+    };
 
     return (
-        <div style={{ minHeight: '100vh', background: 'var(--bg-primary)', padding: '1.5rem 1rem 3rem' }}>
-            <div style={{ maxWidth: '420px', margin: '0 auto' }}>
-                {/* Header */}
-                <div style={{ textAlign: 'center', marginBottom: '2rem', paddingTop: '1rem' }}>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-                        <Sparkles size={24} style={{ color: 'var(--primary)' }} />
-                        <h1 style={{ fontSize: '1.75rem', fontWeight: 700, color: 'var(--text-primary)', margin: 0 }}>
-                            You're Invited!
-                        </h1>
-                    </div>
-                    <h2 style={{ fontSize: '1.5rem', fontWeight: 600, color: 'var(--primary)', margin: 0 }}>
-                        {event.title}
-                    </h2>
-                    {guest && (
-                        <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)', marginTop: '0.5rem' }}>
-                            Hi {guest.name}! 👋
-                        </p>
-                    )}
-                </div>
+        <div
+            className="public-invite-shell"
+            style={{
+                background: theme.pageBg,
+                color: theme.textPrimary,
+                fontFamily: theme.bodyFont,
+            }}
+        >
+            {/* Floating Ambient Theme Particles */}
+            <div className="public-invite-ambient" aria-hidden="true">
+                {PARTICLE_SLOTS.map((slot, idx) => (
+                    <span
+                        key={idx}
+                        className="public-invite-particle"
+                        style={{
+                            top: slot.top,
+                            left: slot.left,
+                            right: slot.right,
+                            animationDelay: slot.delay,
+                        }}
+                    >
+                        {emojis[idx % emojis.length]}
+                    </span>
+                ))}
+            </div>
 
-                {/* Gallery Button — the gallery is a hidden feature in the core-loop build */}
+            <div className="public-invite-container">
+                {/* 1. HERO INVITATION POSTER CARD */}
+                <header
+                    className="public-invite-hero"
+                    style={{
+                        background: hasBackdrop
+                            ? `url(${design.backdropUrl}) center / cover no-repeat`
+                            : theme.cardBg,
+                        border: `1.5px solid ${theme.cardBorder}`,
+                    }}
+                >
+                    {hasBackdrop && <div className="public-invite-hero-scrim" />}
+
+                    <div style={{ position: 'relative', zIndex: 1 }}>
+                        <div style={{ fontSize: '1.6rem', letterSpacing: '0.4rem', marginBottom: '0.6rem' }}>
+                            {emojis.slice(0, 3).join(' ')}
+                        </div>
+
+                        <div
+                            style={{
+                                fontSize: '0.75rem',
+                                fontWeight: 800,
+                                letterSpacing: '0.2em',
+                                textTransform: 'uppercase',
+                                color: theme.accent,
+                                marginBottom: '0.65rem',
+                            }}
+                        >
+                            {design.supertitle || "YOU'RE INVITED"}
+                        </div>
+
+                        <h1
+                            style={{
+                                fontFamily: theme.headlineFont,
+                                fontSize: 'clamp(1.9rem, 6vw, 2.55rem)',
+                                fontWeight: 800,
+                                lineHeight: 1.12,
+                                margin: '0 0 0.75rem',
+                                color: hasBackdrop ? '#ffffff' : theme.textPrimary,
+                            }}
+                        >
+                            {design.headline || event.title}
+                        </h1>
+
+                        {event.user_name && (
+                            <div
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.35rem',
+                                    padding: '0.3rem 0.85rem',
+                                    borderRadius: 999,
+                                    background: hasBackdrop
+                                        ? 'rgba(255,255,255,0.14)'
+                                        : 'rgba(128,128,128,0.14)',
+                                    color: hasBackdrop ? '#f8fafc' : theme.textSecondary,
+                                    fontSize: '0.8rem',
+                                    fontWeight: 600,
+                                    marginBottom: '0.9rem',
+                                }}
+                            >
+                                Hosted by <strong>{event.user_name}</strong>
+                            </div>
+                        )}
+
+                        {guest?.name && (
+                            <p
+                                style={{
+                                    fontSize: '0.95rem',
+                                    fontWeight: 600,
+                                    margin: '0 0 0.75rem',
+                                    color: hasBackdrop ? '#fef3c7' : theme.accent,
+                                }}
+                            >
+                                Personal Invite for {guest.name} 👋
+                            </p>
+                        )}
+
+                        {(design.message || event.description) && (
+                            <p
+                                style={{
+                                    fontSize: '0.94rem',
+                                    lineHeight: 1.6,
+                                    margin: '0 auto 1.1rem',
+                                    maxWidth: '38ch',
+                                    color: hasBackdrop ? '#e2e8f0' : theme.textSecondary,
+                                }}
+                            >
+                                {design.message || event.description}
+                            </p>
+                        )}
+
+                        {/* Vibe / Dress Code Badges */}
+                        {(design.dressCode || design.vibeTag) && (
+                            <div style={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
+                                {design.dressCode && (
+                                    <span
+                                        style={{
+                                            padding: '0.35rem 0.8rem',
+                                            borderRadius: 999,
+                                            fontSize: '0.78rem',
+                                            fontWeight: 700,
+                                            background: 'rgba(0,0,0,0.32)',
+                                            border: `1px solid ${theme.cardBorder}`,
+                                            color: hasBackdrop ? '#fff' : theme.textPrimary,
+                                        }}
+                                    >
+                                        👗 {design.dressCode}
+                                    </span>
+                                )}
+                                {design.vibeTag && (
+                                    <span
+                                        style={{
+                                            padding: '0.35rem 0.8rem',
+                                            borderRadius: 999,
+                                            fontSize: '0.78rem',
+                                            fontWeight: 700,
+                                            background: 'rgba(0,0,0,0.32)',
+                                            border: `1px solid ${theme.cardBorder}`,
+                                            color: theme.accent,
+                                        }}
+                                    >
+                                        ✨ {design.vibeTag}
+                                    </span>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </header>
+
+                {/* 2. WHEN & WHERE + 1-TAP GUEST UTILITY PILLS */}
+                <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', marginBottom: '1.1rem' }}>
+                        {event.date && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
+                                <div
+                                    style={{
+                                        width: 42,
+                                        height: 42,
+                                        borderRadius: 12,
+                                        background: 'rgba(128,128,128,0.16)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <Calendar size={20} style={{ color: theme.accent }} />
+                                </div>
+                                <div>
+                                    <div style={{ fontSize: '0.74rem', opacity: 0.72, fontWeight: 600 }}>WHEN</div>
+                                    <div style={{ fontSize: '0.96rem', fontWeight: 700 }}>
+                                        {new Date(event.date).toLocaleDateString('en-US', {
+                                            weekday: 'long',
+                                            month: 'short',
+                                            day: 'numeric',
+                                            year: 'numeric',
+                                        })}
+                                        {(event.time || event.data?.time) && (
+                                            <span> • {event.time || event.data?.time}</span>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+
+                        {venue && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.8rem' }}>
+                                <div
+                                    style={{
+                                        width: 42,
+                                        height: 42,
+                                        borderRadius: 12,
+                                        background: 'rgba(128,128,128,0.16)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                    }}
+                                >
+                                    <MapPin size={20} style={{ color: theme.accent }} />
+                                </div>
+                                <div style={{ flex: 1 }}>
+                                    <div style={{ fontSize: '0.74rem', opacity: 0.72, fontWeight: 600 }}>WHERE</div>
+                                    {venue.name && (
+                                        <div style={{ fontSize: '0.96rem', fontWeight: 700 }}>{venue.name}</div>
+                                    )}
+                                    {venue.address && (
+                                        <div style={{ fontSize: '0.85rem', opacity: 0.88 }}>{venue.address}</div>
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* 1-Tap Guest Utility Actions */}
+                    <div className="public-utility-grid">
+                        <a
+                            href={buildGoogleCalendarUrl(event)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="public-utility-pill"
+                            style={{
+                                background: 'rgba(128,128,128,0.15)',
+                                border: `1px solid ${theme.cardBorder}`,
+                                color: theme.textPrimary,
+                            }}
+                        >
+                            <Calendar size={16} style={{ color: theme.accent }} /> Google Calendar
+                        </a>
+
+                        <button
+                            type="button"
+                            onClick={() => downloadIcsCalendarFile(event)}
+                            className="public-utility-pill"
+                            style={{
+                                background: 'rgba(128,128,128,0.15)',
+                                border: `1px solid ${theme.cardBorder}`,
+                                color: theme.textPrimary,
+                            }}
+                        >
+                            <Clock size={16} style={{ color: theme.accent }} /> Apple / .ics
+                        </button>
+
+                        {venue?.address && (
+                            <a
+                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(venue.address)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="public-utility-pill"
+                                style={{
+                                    background: 'rgba(128,128,128,0.15)',
+                                    border: `1px solid ${theme.cardBorder}`,
+                                    color: theme.textPrimary,
+                                }}
+                            >
+                                <MapPin size={16} style={{ color: theme.accent }} /> Open in Maps
+                            </a>
+                        )}
+
+                        <a
+                            href={`${API_URL}/public/events/${event.id}/poster.png?download=1`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="public-utility-pill"
+                            style={{
+                                background: 'rgba(128,128,128,0.15)',
+                                border: `1px solid ${theme.cardBorder}`,
+                                color: theme.textPrimary,
+                                gridColumn: venue?.address ? 'auto' : 'span 2',
+                            }}
+                        >
+                            <Download size={16} style={{ color: theme.accent }} /> Save Invite Card
+                        </a>
+                    </div>
+                </section>
+
+                {/* 3. FRICTIONLESS 10-SECOND RSVP & PREFERENCES CARD */}
+                <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                    <div style={{ textAlign: 'center', marginBottom: '1rem' }}>
+                        <h2 style={{ fontSize: '1.15rem', fontWeight: 800, margin: '0 0 0.3rem' }}>
+                            {hasCompletedRsvp ? 'Your RSVP Status' : 'Will you be joining us?'}
+                        </h2>
+                        <p style={{ fontSize: '0.84rem', margin: 0, color: theme.textSecondary }}>
+                            {hasCompletedRsvp
+                                ? currentStatus === 'going'
+                                    ? `Confirmed for ${guest.expected_party_size || 1} guest${(guest.expected_party_size || 1) > 1 ? 's' : ''}! 🎉`
+                                    : currentStatus === 'maybe'
+                                      ? "You're marked as Maybe 🤔"
+                                      : "You let the host know you can't make it."
+                                : 'No app download or login needed — RSVP in 10 seconds.'}
+                        </p>
+                    </div>
+
+                    {feedbackBanner && (
+                        <div
+                            role="status"
+                            aria-live="polite"
+                            style={{
+                                padding: '0.7rem 0.9rem',
+                                borderRadius: 12,
+                                marginBottom: '0.9rem',
+                                background: 'rgba(16, 185, 129, 0.18)',
+                                border: '1px solid rgba(16, 185, 129, 0.45)',
+                                fontSize: '0.84rem',
+                                fontWeight: 700,
+                                textAlign: 'center',
+                            }}
+                        >
+                            {feedbackBanner}
+                        </div>
+                    )}
+
+                    {formError && (
+                        <div
+                            role="alert"
+                            style={{
+                                padding: '0.7rem 0.9rem',
+                                borderRadius: 12,
+                                marginBottom: '0.9rem',
+                                background: 'rgba(239, 68, 68, 0.18)',
+                                border: '1px solid rgba(239, 68, 68, 0.45)',
+                                color: '#fecaca',
+                                fontSize: '0.84rem',
+                                fontWeight: 600,
+                                textAlign: 'center',
+                            }}
+                        >
+                            {formError}
+                        </div>
+                    )}
+
+                    {/* 3 RSVP Choice Pills */}
+                    <div className="public-rsvp-choices" role="group" aria-label="Choose RSVP response">
+                        <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleChoiceClick('going')}
+                            className="public-rsvp-choice-btn"
+                            style={{
+                                background:
+                                    selectedChoice === 'going'
+                                        ? theme.buttonBg
+                                        : 'rgba(128, 128, 128, 0.16)',
+                                color:
+                                    selectedChoice === 'going' ? theme.buttonText : theme.textPrimary,
+                                border:
+                                    selectedChoice === 'going'
+                                        ? 'none'
+                                        : `1.5px solid ${theme.cardBorder}`,
+                            }}
+                        >
+                            <span>🎉 Going</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleChoiceClick('maybe')}
+                            className="public-rsvp-choice-btn"
+                            style={{
+                                background:
+                                    selectedChoice === 'maybe'
+                                        ? 'linear-gradient(135deg, #f59e0b, #d97706)'
+                                        : 'rgba(128, 128, 128, 0.16)',
+                                color: selectedChoice === 'maybe' ? '#1c0a00' : theme.textPrimary,
+                                border:
+                                    selectedChoice === 'maybe'
+                                        ? 'none'
+                                        : `1.5px solid ${theme.cardBorder}`,
+                            }}
+                        >
+                            <span>🤔 Maybe</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleChoiceClick('declined')}
+                            className="public-rsvp-choice-btn"
+                            style={{
+                                background:
+                                    selectedChoice === 'declined'
+                                        ? '#ef4444'
+                                        : 'rgba(128, 128, 128, 0.16)',
+                                color: selectedChoice === 'declined' ? '#ffffff' : theme.textPrimary,
+                                border:
+                                    selectedChoice === 'declined'
+                                        ? 'none'
+                                        : `1.5px solid ${theme.cardBorder}`,
+                            }}
+                        >
+                            <span>Can&apos;t Go</span>
+                        </button>
+                    </div>
+
+                    {/* Open-Link Self-RSVP Form (when visitor doesn't have a ticket yet) */}
+                    {!guest && selectedChoice && perks.allowOpenRsvp && (
+                        <form
+                            onSubmit={handleFormSubmit}
+                            style={{
+                                marginTop: '1.1rem',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '0.85rem',
+                            }}
+                        >
+                            <div className="public-invite-field">
+                                <label htmlFor={`${uid}-name`}>Your Name *</label>
+                                <input
+                                    id={`${uid}-name`}
+                                    name="name"
+                                    type="text"
+                                    required
+                                    autoComplete="name"
+                                    enterKeyHint="next"
+                                    placeholder="e.g. Priya Sharma"
+                                    className="public-invite-input"
+                                    style={inputStyle}
+                                    value={guestName}
+                                    onChange={(e) => setGuestName(e.target.value)}
+                                />
+                            </div>
+
+                            <div className="public-invite-field">
+                                <label htmlFor={`${uid}-phone`}>
+                                    Mobile / WhatsApp (Optional — saves your QR pass)
+                                </label>
+                                <input
+                                    id={`${uid}-phone`}
+                                    name="phone"
+                                    type="tel"
+                                    inputMode="tel"
+                                    autoComplete="tel"
+                                    enterKeyHint="next"
+                                    placeholder="+61 412 345 678"
+                                    className="public-invite-input"
+                                    style={inputStyle}
+                                    value={guestPhone}
+                                    onChange={(e) => setGuestPhone(e.target.value)}
+                                />
+                            </div>
+
+                            {selectedChoice !== 'declined' && (
+                                <>
+                                    {/* Party Size Stepper */}
+                                    <div className="public-invite-field">
+                                        <label htmlFor={`${uid}-party-size`}>
+                                            Total Party Size (Including You)
+                                        </label>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                            <button
+                                                type="button"
+                                                aria-label="Decrease party size"
+                                                onClick={() => setPartySize((p) => Math.max(1, p - 1))}
+                                                style={{
+                                                    width: 46,
+                                                    height: 46,
+                                                    borderRadius: 12,
+                                                    border: `1px solid ${theme.cardBorder}`,
+                                                    background: 'rgba(128,128,128,0.16)',
+                                                    color: theme.textPrimary,
+                                                    fontSize: '1.2rem',
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                −
+                                            </button>
+                                            <input
+                                                id={`${uid}-party-size`}
+                                                name="partySize"
+                                                type="text"
+                                                inputMode="numeric"
+                                                readOnly
+                                                value={`${partySize} ${partySize === 1 ? 'Guest (Just me)' : `Guests (Me + ${partySize - 1})`}`}
+                                                className="public-invite-input"
+                                                style={{ ...inputStyle, textAlign: 'center', fontWeight: 700 }}
+                                            />
+                                            <button
+                                                type="button"
+                                                aria-label="Increase party size"
+                                                onClick={() => setPartySize((p) => Math.min(10, p + 1))}
+                                                style={{
+                                                    width: 46,
+                                                    height: 46,
+                                                    borderRadius: 12,
+                                                    border: `1px solid ${theme.cardBorder}`,
+                                                    background: 'rgba(128,128,128,0.16)',
+                                                    color: theme.textPrimary,
+                                                    fontSize: '1.2rem',
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                +
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {perks.askDietary && (
+                                        <div className="public-invite-field">
+                                            <label>🥗 Dietary Preference</label>
+                                            <div className="dietary-chip-row">
+                                                {DIETARY_PRESETS.map((opt) => (
+                                                    <button
+                                                        key={opt}
+                                                        type="button"
+                                                        onClick={() => setDietary(opt)}
+                                                        className="dietary-chip"
+                                                        style={{
+                                                            background:
+                                                                dietary === opt
+                                                                    ? theme.buttonBg
+                                                                    : 'rgba(128,128,128,0.15)',
+                                                            color:
+                                                                dietary === opt
+                                                                    ? theme.buttonText
+                                                                    : theme.textPrimary,
+                                                            border: `1px solid ${theme.cardBorder}`,
+                                                        }}
+                                                    >
+                                                        {opt}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {perks.enableSongRequests && (
+                                        <div className="public-invite-field">
+                                            <label htmlFor={`${uid}-song`}>
+                                                🎵 Suggest a Song for the Party Playlist
+                                            </label>
+                                            <input
+                                                id={`${uid}-song`}
+                                                name="songRequest"
+                                                type="text"
+                                                placeholder="e.g. Uptown Funk — Bruno Mars"
+                                                className="public-invite-input"
+                                                style={inputStyle}
+                                                value={songRequest}
+                                                onChange={(e) => setSongRequest(e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {perks.enablePotluck && (
+                                        <div className="public-invite-field">
+                                            <label htmlFor={`${uid}-potluck`}>
+                                                🍲 Bringing Something to Share? (Optional)
+                                            </label>
+                                            <input
+                                                id={`${uid}-potluck`}
+                                                name="bringingItem"
+                                                type="text"
+                                                placeholder="e.g. Homemade Tiramisu, Sparkling Wine"
+                                                className="public-invite-input"
+                                                style={inputStyle}
+                                                value={bringingItem}
+                                                onChange={(e) => setBringingItem(e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+                                </>
+                            )}
+
+                            <div className="public-invite-field">
+                                <label htmlFor={`${uid}-note`}>💬 Note for the Host (Optional)</label>
+                                <input
+                                    id={`${uid}-note`}
+                                    name="note"
+                                    type="text"
+                                    placeholder="Can't wait to celebrate with you! 🥳"
+                                    className="public-invite-input"
+                                    style={inputStyle}
+                                    value={guestNote}
+                                    onChange={(e) => setGuestNote(e.target.value)}
+                                />
+                            </div>
+
+                            <button
+                                type="submit"
+                                disabled={isSubmitting}
+                                style={{
+                                    minHeight: 52,
+                                    borderRadius: 14,
+                                    border: 'none',
+                                    background: theme.buttonBg,
+                                    color: theme.buttonText,
+                                    fontWeight: 800,
+                                    fontSize: '1rem',
+                                    cursor: isSubmitting ? 'wait' : 'pointer',
+                                    marginTop: '0.25rem',
+                                }}
+                            >
+                                {isSubmitting
+                                    ? 'Confirming...'
+                                    : selectedChoice === 'going'
+                                      ? 'Confirm RSVP & Get QR Pass 🎉'
+                                      : 'Save My Response'}
+                            </button>
+                        </form>
+                    )}
+
+                    {/* Quick Perks Drawer for Already-Identified / Confirmed Guests */}
+                    {guest && currentStatus !== 'declined' && (
+                        <div style={{ marginTop: '0.9rem' }}>
+                            {!editingExtras ? (
+                                <button
+                                    type="button"
+                                    onClick={() => setEditingExtras(true)}
+                                    style={{
+                                        width: '100%',
+                                        minHeight: 44,
+                                        borderRadius: 12,
+                                        border: `1px dashed ${theme.cardBorder}`,
+                                        background: 'rgba(128,128,128,0.1)',
+                                        color: theme.textPrimary,
+                                        fontSize: '0.83rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '0.4rem',
+                                    }}
+                                >
+                                    <Edit3 size={15} style={{ color: theme.accent }} />
+                                    {guest.song_request || guest.dietary_restrictions || (guest.expected_party_size || 1) > 1
+                                        ? 'Edit +1s, Dietary, Song Request or Note'
+                                        : 'Add +1s, Dietary Info or Request a Song 🎵'}
+                                </button>
+                            ) : (
+                                <form
+                                    onSubmit={handleExtrasQuickSave}
+                                    style={{
+                                        marginTop: '0.6rem',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.75rem',
+                                        paddingTop: '0.75rem',
+                                        borderTop: `1px solid ${theme.cardBorder}`,
+                                    }}
+                                >
+                                    <div className="public-invite-field">
+                                        <label htmlFor={`${uid}-edit-size`}>Party Size (Including You)</label>
+                                        <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                            {[1, 2, 3, 4, 5].map((num) => (
+                                                <button
+                                                    key={num}
+                                                    type="button"
+                                                    onClick={() => setPartySize(num)}
+                                                    style={{
+                                                        flex: 1,
+                                                        minHeight: 44,
+                                                        borderRadius: 10,
+                                                        border: `1px solid ${theme.cardBorder}`,
+                                                        background:
+                                                            partySize === num
+                                                                ? theme.buttonBg
+                                                                : 'rgba(128,128,128,0.15)',
+                                                        color:
+                                                            partySize === num
+                                                                ? theme.buttonText
+                                                                : theme.textPrimary,
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    {num === 1 ? '1' : `+${num - 1}`}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {perks.askDietary && (
+                                        <div className="public-invite-field">
+                                            <label>🥗 Dietary Preference</label>
+                                            <div className="dietary-chip-row">
+                                                {DIETARY_PRESETS.map((opt) => (
+                                                    <button
+                                                        key={opt}
+                                                        type="button"
+                                                        onClick={() => setDietary(opt)}
+                                                        className="dietary-chip"
+                                                        style={{
+                                                            background:
+                                                                dietary === opt
+                                                                    ? theme.buttonBg
+                                                                    : 'rgba(128,128,128,0.15)',
+                                                            color:
+                                                                dietary === opt
+                                                                    ? theme.buttonText
+                                                                    : theme.textPrimary,
+                                                            border: `1px solid ${theme.cardBorder}`,
+                                                        }}
+                                                    >
+                                                        {opt}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {perks.enableSongRequests && (
+                                        <div className="public-invite-field">
+                                            <label htmlFor={`${uid}-edit-song`}>🎵 Song Request</label>
+                                            <input
+                                                id={`${uid}-edit-song`}
+                                                type="text"
+                                                placeholder="What track gets you on the dancefloor?"
+                                                className="public-invite-input"
+                                                style={inputStyle}
+                                                value={songRequest}
+                                                onChange={(e) => setSongRequest(e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    {perks.enablePotluck && (
+                                        <div className="public-invite-field">
+                                            <label htmlFor={`${uid}-edit-potluck`}>🍲 Bringing Something?</label>
+                                            <input
+                                                id={`${uid}-edit-potluck`}
+                                                type="text"
+                                                placeholder="e.g. Brownies, Guacamole"
+                                                className="public-invite-input"
+                                                style={inputStyle}
+                                                value={bringingItem}
+                                                onChange={(e) => setBringingItem(e.target.value)}
+                                            />
+                                        </div>
+                                    )}
+
+                                    <div className="public-invite-field">
+                                        <label htmlFor={`${uid}-edit-note`}>💬 Hype Note</label>
+                                        <input
+                                            id={`${uid}-edit-note`}
+                                            type="text"
+                                            placeholder="Say something to the host & guests!"
+                                            className="public-invite-input"
+                                            style={inputStyle}
+                                            value={guestNote}
+                                            onChange={(e) => setGuestNote(e.target.value)}
+                                        />
+                                    </div>
+
+                                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setEditingExtras(false)}
+                                            style={{
+                                                flex: 1,
+                                                minHeight: 46,
+                                                borderRadius: 12,
+                                                border: `1px solid ${theme.cardBorder}`,
+                                                background: 'transparent',
+                                                color: theme.textPrimary,
+                                                fontWeight: 600,
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            Cancel
+                                        </button>
+                                        <button
+                                            type="submit"
+                                            disabled={isSubmitting}
+                                            style={{
+                                                flex: 2,
+                                                minHeight: 46,
+                                                borderRadius: 12,
+                                                border: 'none',
+                                                background: theme.buttonBg,
+                                                color: theme.buttonText,
+                                                fontWeight: 800,
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            {isSubmitting ? 'Saving...' : 'Save Perks ✨'}
+                                        </button>
+                                    </div>
+                                </form>
+                            )}
+                        </div>
+                    )}
+                </section>
+
+                {/* 4. DIGITAL QR ENTRY TICKET (Shown immediately once guest is identified & not declined) */}
+                {guest && currentStatus !== 'declined' && (
+                    <section className="public-invite-glass-card" style={{ ...cardSurfaceStyle, textAlign: 'center' }}>
+                        <div
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.4rem',
+                                fontSize: '0.82rem',
+                                fontWeight: 800,
+                                color: theme.accent,
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.08em',
+                                marginBottom: '0.75rem',
+                            }}
+                        >
+                            <CheckCircle2 size={16} /> Your VIP Door Check-In Pass
+                        </div>
+                        <div style={{ maxWidth: 360, margin: '0 auto' }}>
+                            <QRGenerator
+                                payload={{ e: event.id, g: guest.id }}
+                                name={`${guest.name}${(guest.expected_party_size || 1) > 1 ? ` (+${guest.expected_party_size - 1})` : ''}`}
+                                eventTitle={event.title}
+                                phoneNumber={guest.phone}
+                            />
+                        </div>
+                    </section>
+                )}
+
+                {/* 5. LIVE SOCIAL PROOF, CROWD PLAYLIST & POTLUCK BOARD */}
+                {perks.showGuestWall &&
+                    (socialProof.goingCount > 0 ||
+                        socialProof.maybeCount > 0 ||
+                        socialProof.playlist?.length > 0 ||
+                        socialProof.potluckList?.length > 0) && (
+                        <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    marginBottom: '0.85rem',
+                                }}
+                            >
+                                <h3
+                                    style={{
+                                        margin: 0,
+                                        fontSize: '0.98rem',
+                                        fontWeight: 800,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.45rem',
+                                    }}
+                                >
+                                    <Users size={18} style={{ color: theme.accent }} /> Who&apos;s Coming
+                                </h3>
+                                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: theme.accent }}>
+                                    {socialProof.goingCount} Going
+                                    {socialProof.maybeCount > 0 ? ` • ${socialProof.maybeCount} Maybe` : ''}
+                                </span>
+                            </div>
+
+                            {socialProof.attendees?.length > 0 && (
+                                <div className="attendee-avatar-strip" style={{ marginBottom: '0.85rem' }}>
+                                    {socialProof.attendees.slice(0, 12).map((att) => (
+                                        <div
+                                            key={att.id}
+                                            title={`${att.displayName}${att.partySize > 1 ? ` (+${att.partySize - 1})` : ''}`}
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.4rem',
+                                                padding: '0.25rem 0.65rem 0.25rem 0.3rem',
+                                                borderRadius: 999,
+                                                background: 'rgba(128,128,128,0.16)',
+                                                border: `1px solid ${theme.cardBorder}`,
+                                                fontSize: '0.78rem',
+                                                fontWeight: 600,
+                                            }}
+                                        >
+                                            <span
+                                                className="attendee-avatar"
+                                                style={{
+                                                    width: 26,
+                                                    height: 26,
+                                                    fontSize: '0.68rem',
+                                                    background: theme.buttonBg,
+                                                    color: theme.buttonText,
+                                                }}
+                                            >
+                                                {att.initials}
+                                            </span>
+                                            <span>
+                                                {att.displayName}
+                                                {att.partySize > 1 ? ` +${att.partySize - 1}` : ''}
+                                            </span>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+
+                            {/* Hype Comments */}
+                            {socialProof.attendees?.some((a) => a.note) && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '0.85rem' }}>
+                                    {socialProof.attendees
+                                        .filter((a) => a.note)
+                                        .slice(0, 5)
+                                        .map((a) => (
+                                            <div
+                                                key={`${a.id}-note`}
+                                                style={{
+                                                    padding: '0.55rem 0.75rem',
+                                                    borderRadius: 12,
+                                                    background: 'rgba(128,128,128,0.12)',
+                                                    fontSize: '0.83rem',
+                                                }}
+                                            >
+                                                <strong>{a.displayName}:</strong> &ldquo;{a.note}&rdquo;
+                                            </div>
+                                        ))}
+                                </div>
+                            )}
+
+                            {/* Crowd Song Requests */}
+                            {socialProof.playlist?.length > 0 && (
+                                <div style={{ marginTop: '0.75rem' }}>
+                                    <div
+                                        style={{
+                                            fontSize: '0.78rem',
+                                            fontWeight: 800,
+                                            textTransform: 'uppercase',
+                                            letterSpacing: '0.06em',
+                                            color: theme.accent,
+                                            marginBottom: '0.45rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.35rem',
+                                        }}
+                                    >
+                                        <Music size={14} /> Guest Song Requests
+                                    </div>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                                        {socialProof.playlist.map((item, idx) => (
+                                            <span
+                                                key={idx}
+                                                style={{
+                                                    padding: '0.3rem 0.65rem',
+                                                    borderRadius: 999,
+                                                    background: 'rgba(128,128,128,0.14)',
+                                                    fontSize: '0.78rem',
+                                                }}
+                                            >
+                                                🎵 {item.song}{' '}
+                                                <span style={{ opacity: 0.7 }}>({item.by})</span>
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {/* Potluck Board */}
+                            {socialProof.potluckList?.length > 0 && (
+                                <div style={{ marginTop: '0.85rem' }}>
+                                    <div
+                                        style={{
+                                            fontSize: '0.78rem',
+                                            fontWeight: 800,
+                                            textTransform: 'uppercase',
+                                            letterSpacing: '0.06em',
+                                            color: theme.accent,
+                                            marginBottom: '0.45rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.35rem',
+                                        }}
+                                    >
+                                        <Utensils size={14} /> Potluck Table
+                                    </div>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                                        {socialProof.potluckList.map((item, idx) => (
+                                            <span
+                                                key={idx}
+                                                style={{
+                                                    padding: '0.3rem 0.65rem',
+                                                    borderRadius: 999,
+                                                    background: 'rgba(128,128,128,0.14)',
+                                                    fontSize: '0.78rem',
+                                                }}
+                                            >
+                                                🍲 {item.item}{' '}
+                                                <span style={{ opacity: 0.7 }}>({item.by})</span>
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </section>
+                    )}
+
+                {/* Optional Gallery Button */}
                 {FEATURES.GALLERY_TAB && (
-                <div style={{ marginBottom: '1.5rem' }}>
                     <button
+                        type="button"
                         onClick={() => setShowGallery(true)}
                         className="btn"
                         style={{
                             width: '100%',
                             justifyContent: 'center',
-                            background: 'linear-gradient(135deg, #10b981, #059669)',
-                            color: 'white',
+                            background: theme.buttonBg,
+                            color: theme.buttonText,
                             border: 'none',
                             padding: '12px',
-                            borderRadius: '12px',
-                            fontWeight: 600,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            boxShadow: '0 4px 6px -1px rgba(16, 185, 129, 0.2)'
+                            borderRadius: '14px',
+                            fontWeight: 700,
                         }}
                     >
-                        <ImageIcon size={20} />
-                        View Event Gallery
+                        <ImageIcon size={20} /> View Event Gallery
                     </button>
-                </div>
                 )}
 
-                {/* Gallery Modal */}
                 {showGallery && (
-                    <div style={{
-                        position: 'fixed',
-                        top: 0,
-                        left: 0,
-                        right: 0,
-                        bottom: 0,
-                        zIndex: 9999,
-                        background: 'var(--guest-bg-gradient, #0f172a)',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        animation: 'fadeIn 0.2s ease-out'
-                    }}>
-                        {/* Close Button - Absolute Positioned for reliability */}
+                    <div
+                        style={{
+                            position: 'fixed',
+                            inset: 0,
+                            zIndex: 9999,
+                            background: '#0f172a',
+                            display: 'flex',
+                            flexDirection: 'column',
+                        }}
+                    >
                         <button
-                            onClick={(e) => {
-                                e.stopPropagation();
-                                setShowGallery(false);
-                            }}
+                            type="button"
+                            onClick={() => setShowGallery(false)}
+                            aria-label="Close gallery"
                             style={{
                                 position: 'absolute',
                                 top: 'max(16px, env(safe-area-inset-top))',
                                 right: '20px',
                                 zIndex: 10000,
-                                background: 'rgba(0,0,0,0.3)',
+                                background: 'rgba(0,0,0,0.4)',
                                 border: '1px solid rgba(255,255,255,0.2)',
                                 borderRadius: '50%',
                                 width: '44px',
@@ -186,174 +1358,98 @@ const PublicInvitation = () => {
                                 justifyContent: 'center',
                                 cursor: 'pointer',
                                 color: 'white',
-                                backdropFilter: 'blur(4px)'
                             }}
                         >
                             <X size={24} />
                         </button>
-
-                        {/* Spacer for the absolute button */}
                         <div style={{ height: '80px', flexShrink: 0 }} />
-
                         <div style={{ flexGrow: 1, overflowY: 'auto', padding: '0 20px 40px' }}>
                             <GalleryTab event={event} />
                         </div>
                     </div>
                 )}
 
-                {/* Main Content */}
-                <div style={{ display: 'grid', gap: '1.5rem' }}>
-
-                    {/* Event Details Card */}
-                    <div className="card" style={{ padding: '1.5rem' }}>
-                        <h3 style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                            <Calendar size={18} style={{ color: 'var(--primary)' }} />
-                            Event Details
-                        </h3>
-                        <div style={{ display: 'grid', gap: '1rem' }}>
-                            {event.date && (
-                                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                    <div style={{ width: '40px', height: '40px', borderRadius: 'var(--radius-md)', background: 'var(--bg-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                        <Calendar size={20} style={{ color: 'var(--primary)' }} />
-                                    </div>
-                                    <div>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginBottom: '0.125rem' }}>Date</div>
-                                        <div style={{ fontSize: '0.9375rem', fontWeight: 500, color: 'var(--text-primary)' }}>
-                                            {new Date(event.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-
-                            {event.time && (
-                                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                    <div style={{ width: '40px', height: '40px', borderRadius: 'var(--radius-md)', background: 'var(--bg-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                        <Clock size={20} style={{ color: 'var(--primary)' }} />
-                                    </div>
-                                    <div>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginBottom: '0.125rem' }}>Time</div>
-                                        <div style={{ fontSize: '0.9375rem', fontWeight: 500, color: 'var(--text-primary)' }}>{event.time}</div>
-                                    </div>
-                                </div>
-                            )}
-
-                            {venue && (
-                                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                    <div style={{ width: '40px', height: '40px', borderRadius: 'var(--radius-md)', background: 'var(--bg-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                        <MapPin size={20} style={{ color: 'var(--primary)' }} />
-                                    </div>
-                                    <div style={{ flex: 1 }}>
-                                        <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginBottom: '0.125rem' }}>Where</div>
-                                        {venue.name && (
-                                            <div style={{ fontSize: '0.9375rem', fontWeight: 500, color: 'var(--text-primary)' }}>{venue.name}</div>
-                                        )}
-                                        {venue.address && (
-                                            <a
-                                                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(venue.address)}`}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                style={{ display: 'block', fontSize: venue.name ? '0.8125rem' : '0.9375rem', fontWeight: venue.name ? 400 : 500, color: 'var(--primary)', marginTop: venue.name ? '0.25rem' : 0, textDecoration: 'underline', textUnderlineOffset: '3px' }}
-                                            >
-                                                {venue.address}
-                                                <span style={{ display: 'inline-block', fontSize: '0.75rem', color: 'var(--text-tertiary)', marginLeft: '0.375rem' }}>Open in Maps ↗</span>
-                                            </a>
-                                        )}
-                                    </div>
-                                </div>
-                            )}
-
-                            {event.description && (
-                                <div style={{ marginTop: '0.5rem', padding: '1rem', background: 'var(--bg-secondary)', borderRadius: 'var(--radius-md)', borderLeft: '3px solid var(--primary)' }}>
-                                    <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginBottom: '0.5rem', fontWeight: 600 }}>About</div>
-                                    <div style={{ fontSize: '0.875rem', lineHeight: '1.5', color: 'var(--text-secondary)' }}>{event.description}</div>
-                                </div>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* RSVP Section */}
-                    {guest && (
-                        <div className="card" style={{ padding: '1.5rem', background: rsvpSuccess ? 'var(--success-bg)' : 'var(--bg-card)' }}>
-                            <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
-                                <h3 style={{ fontSize: '1.125rem', fontWeight: 600, marginBottom: '0.5rem', color: 'var(--text-primary)' }}>
-                                    {rsvpSuccess ? '✨ Response Saved!' : 'Will you be attending?'}
-                                </h3>
-                                <p style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
-                                    {rsvpStatus === true ? "We're excited to see you! 🎉" : rsvpStatus === false ? "We're sorry you can't make it." : "Please let us know your response."}
-                                </p>
-                            </div>
-
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                                <button
-                                    onClick={() => handleRSVP(false)}
-                                    disabled={isRSVPing}
-                                    className="btn"
-                                    style={{
-                                        justifyContent: 'center',
-                                        background: rsvpStatus === false ? '#ef4444' : 'transparent',
-                                        color: rsvpStatus === false ? 'white' : 'var(--text-primary)',
-                                        border: rsvpStatus === false ? 'none' : '1.5px solid var(--border)',
-                                        fontWeight: 500
-                                    }}
-                                >
-                                    {rsvpStatus === false && <XCircle size={16} style={{ marginRight: '6px' }} />}
-                                    Can't Make It
-                                </button>
-                                <button
-                                    onClick={() => handleRSVP(true)}
-                                    disabled={isRSVPing}
-                                    className="btn btn-primary"
-                                    style={{ justifyContent: 'center', fontWeight: 500 }}
-                                >
-                                    {rsvpStatus === true && <CheckCircle size={16} style={{ marginRight: '6px' }} />}
-                                    I'll Be There
-                                </button>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* QR Code Section */}
-                    {guest && (
-                        <div style={{ display: 'flex', justifyContent: 'center' }}>
-                            <div style={{ maxWidth: '380px', width: '100%' }}>
-                                {/* Minimal payload keeps the QR sparse so it scans reliably at the
-                                    door; the Scanner reads {e, g} (same as the /rsvp ticket). */}
-                                <QRGenerator
-                                    payload={{ e: event.id, g: guest.id }}
-                                    name={guest.name}
-                                    eventTitle={event.title}
-                                    phoneNumber={guest.phone}
-                                />
-                            </div>
-                        </div>
-                    )}
-                </div>
-
-                {/* Host CTA — every guest who RSVPs sees this, so each event doubles as
-                    an acquisition channel. The referrer lets Play Console attribute installs
-                    to invite pages (Acquisition → utm_source=invite_page). */}
-                <div style={{ marginTop: '3rem', padding: '1.25rem', borderRadius: 'var(--radius-lg)', background: 'var(--bg-card)', border: '1px solid var(--border)', textAlign: 'center' }}>
-                    <div style={{ fontSize: '0.9375rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.25rem' }}>
-                        Hosting something?
-                    </div>
-                    <div style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', marginBottom: '0.875rem' }}>
-                        Invite guests, collect RSVPs, and check them in at the door with a QR scan — free.
-                    </div>
-                    <a
-                        href="https://play.google.com/store/apps/details?id=com.hosteze.app&referrer=utm_source%3Dinvite_page%26utm_medium%3Dguest%26utm_campaign%3Dhost_cta"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn btn-primary"
-                        style={{ display: 'inline-flex', justifyContent: 'center', fontWeight: 600, textDecoration: 'none' }}
+                {/* 6. PEAK-DOPAMINE POST-RSVP VIRAL GROWTH HOOK */}
+                <aside
+                    className="public-invite-glass-card"
+                    style={{
+                        ...cardSurfaceStyle,
+                        textAlign: 'center',
+                        border: hasCompletedRsvp
+                            ? `1.5px solid ${theme.accent}`
+                            : `1px solid ${theme.cardBorder}`,
+                    }}
+                >
+                    <div
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.35rem',
+                            fontSize: '0.96rem',
+                            fontWeight: 800,
+                            marginBottom: '0.3rem',
+                        }}
                     >
-                        Get HostEze on Google Play
-                    </a>
-                </div>
+                        <Sparkles size={17} style={{ color: theme.accent }} />
+                        Loved this interactive invite?
+                    </div>
+                    <p
+                        style={{
+                            fontSize: '0.83rem',
+                            color: theme.textSecondary,
+                            margin: '0 auto 0.95rem',
+                            maxWidth: '36ch',
+                            lineHeight: 1.5,
+                        }}
+                    >
+                        Design an AI-styled invite in 10 seconds, share one link on WhatsApp, and check guests in with a QR scan — free on <strong>HostEze</strong>.
+                    </p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.55rem' }}>
+                        <a
+                            href="https://play.google.com/store/apps/details?id=com.hosteze.app&referrer=utm_source%3Dviral_invite%26utm_medium%3Dguest_pass%26utm_campaign%3Dpost_rsvp"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                minHeight: 44,
+                                padding: '0.55rem 1.1rem',
+                                borderRadius: 12,
+                                background: theme.buttonBg,
+                                color: theme.buttonText,
+                                fontWeight: 800,
+                                fontSize: '0.85rem',
+                                textDecoration: 'none',
+                            }}
+                        >
+                            Get HostEze on Google Play
+                        </a>
+                        <Link
+                            to="/signup"
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                minHeight: 44,
+                                padding: '0.55rem 1rem',
+                                borderRadius: 12,
+                                border: `1px solid ${theme.cardBorder}`,
+                                background: 'rgba(128,128,128,0.14)',
+                                color: theme.textPrimary,
+                                fontWeight: 700,
+                                fontSize: '0.84rem',
+                                textDecoration: 'none',
+                            }}
+                        >
+                            Create Free Web Invite ↗
+                        </Link>
+                    </div>
+                </aside>
 
-                {/* Footer */}
-                <div style={{ textAlign: 'center', color: 'var(--text-tertiary)', fontSize: '0.75rem', marginTop: '1.25rem' }}>
-                    Powered by Host<i>Eze</i> ✨
-                </div>
+                <footer style={{ textAlign: 'center', opacity: 0.72, fontSize: '0.75rem', marginTop: '0.25rem' }}>
+                    Crafted with Host<i>Eze</i> ✨
+                </footer>
             </div>
 
             <style>{`

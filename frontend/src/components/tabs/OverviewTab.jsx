@@ -1,10 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useBackButton } from '../../hooks/useBackButton';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles } from 'lucide-react';
+import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
+import GenerateInviteModal from '../GenerateInviteModal';
+import { getInviteTheme, getGroupInviteUrl, buildCleanWhatsAppInviteText } from '../../utils/inviteThemes';
 import CategoryTourWrapper from '../tours/CategoryTourWrapper';
 import { formatCurrency } from '../../utils/currencyUtils';
 import '../../pages/EventTabs.css';
@@ -18,6 +20,8 @@ const OverviewTab = ({ event, onTabChange }) => {
     const [modalTitle, setModalTitle] = useState('');
     const [modalGuests, setModalGuests] = useState([]);
     const [showAIOptimizer, setShowAIOptimizer] = useState(false);
+    const [showInviteStudio, setShowInviteStudio] = useState(false);
+    const [copiedGroupLink, setCopiedGroupLink] = useState(false);
 
     // Shared Event Data State
     const [sharedData, setSharedData] = useState({
@@ -344,7 +348,7 @@ const OverviewTab = ({ event, onTabChange }) => {
             </div>
 
             {/* Quick Actions Row */}
-            <div className="tab-stats-grid tour-quick-actions" style={{ gridTemplateColumns: `repeat(${FEATURES.PLANNING_TAB ? 3 : 2}, 1fr)`, marginBottom: 24 }}>
+            <div className="tab-stats-grid tour-quick-actions" style={{ gridTemplateColumns: `repeat(${FEATURES.PLANNING_TAB ? 3 : 2}, 1fr)`, marginBottom: 20 }}>
                 <div className="stats-card" onClick={() => navigate('/scanner')} style={{ cursor: 'pointer', padding: 12 }}>
                     <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(99, 102, 241, 0.1)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
                         <Users size={20} />
@@ -366,6 +370,114 @@ const OverviewTab = ({ event, onTabChange }) => {
                 </div>
                 )}
             </div>
+
+            {/* Magic AI Invite & WhatsApp Group Link Hero Card */}
+            {(() => {
+                const inviteDesign = event.inviteDesign || event.data?.inviteDesign || {};
+                const activeTheme = getInviteTheme(inviteDesign.themeId);
+                const groupUrl = getGroupInviteUrl(event.id);
+                return (
+                    <div
+                        style={{
+                            marginBottom: 24,
+                            padding: '1.15rem 1.25rem',
+                            borderRadius: 18,
+                            background: inviteDesign.backdropUrl
+                                ? `linear-gradient(135deg, rgba(9, 6, 24, 0.84), rgba(15, 23, 42, 0.9)), url(${inviteDesign.backdropUrl}) center / cover`
+                                : activeTheme.pageBg,
+                            border: `1.5px solid ${activeTheme.cardBorder}`,
+                            color: activeTheme.textPrimary,
+                            boxShadow: '0 14px 32px rgba(0, 0, 0, 0.22)',
+                        }}
+                    >
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+                            <div>
+                                <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: '0.12em', textTransform: 'uppercase', color: activeTheme.accent, marginBottom: 4 }}>
+                                    ✨ Magic AI Invitation • {activeTheme.name}
+                                </div>
+                                <div style={{ fontSize: 17, fontWeight: 800, fontFamily: activeTheme.headlineFont }}>
+                                    {inviteDesign.headline || event.title}
+                                </div>
+                                <div style={{ fontSize: 12.5, opacity: 0.85, marginTop: 2 }}>
+                                    Drop 1 link in WhatsApp — guests RSVP in 10s, request songs &amp; get QR tickets.
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                            <button
+                                type="button"
+                                onClick={() => setShowInviteStudio(true)}
+                                style={{
+                                    minHeight: 40,
+                                    padding: '0.45rem 0.9rem',
+                                    borderRadius: 11,
+                                    border: 'none',
+                                    background: activeTheme.buttonBg,
+                                    color: activeTheme.buttonText,
+                                    fontWeight: 800,
+                                    fontSize: 13,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                }}
+                            >
+                                <Wand2 size={15} /> Design AI Invite
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={async () => {
+                                    await navigator.clipboard.writeText(groupUrl);
+                                    setCopiedGroupLink(true);
+                                    setTimeout(() => setCopiedGroupLink(false), 2200);
+                                }}
+                                style={{
+                                    minHeight: 40,
+                                    padding: '0.45rem 0.85rem',
+                                    borderRadius: 11,
+                                    border: `1px solid ${activeTheme.cardBorder}`,
+                                    background: 'rgba(15, 23, 42, 0.55)',
+                                    color: '#ffffff',
+                                    fontWeight: 700,
+                                    fontSize: 13,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                }}
+                            >
+                                <Copy size={14} /> {copiedGroupLink ? 'Link Copied!' : 'Copy Group Link'}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const text = buildCleanWhatsAppInviteText(event, groupUrl);
+                                    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+                                }}
+                                style={{
+                                    minHeight: 40,
+                                    padding: '0.45rem 0.9rem',
+                                    borderRadius: 11,
+                                    border: 'none',
+                                    background: '#25D366',
+                                    color: '#052e16',
+                                    fontWeight: 800,
+                                    fontSize: 13,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                }}
+                            >
+                                <Share2 size={14} /> Share on WhatsApp
+                            </button>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* AI Budget Optimizer */}
             {FEATURES.AI_ASSISTANT && !isSharedEvent && (
@@ -497,6 +609,11 @@ const OverviewTab = ({ event, onTabChange }) => {
                     </div>
                 )
             }
+            <GenerateInviteModal
+                isOpen={showInviteStudio}
+                onClose={() => setShowInviteStudio(false)}
+                event={event}
+            />
         </div >
     );
 };

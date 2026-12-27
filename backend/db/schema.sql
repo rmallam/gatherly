@@ -479,6 +479,24 @@ CREATE TABLE public.guests (
     contact_id uuid,
     expected_party_size integer DEFAULT 1,
     actual_party_size integer DEFAULT 0,
+    created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP,
+    rsvp_status character varying(20),
+    dietary_restrictions character varying(255),
+    guest_note character varying(280),
+    song_request character varying(180),
+    bringing_item character varying(180),
+    rsvp_updated_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS public.shared_invite_backdrops (
+    id uuid NOT NULL PRIMARY KEY,
+    theme_key character varying(120) NOT NULL,
+    label character varying(120) NOT NULL,
+    event_category character varying(60) DEFAULT 'general'::character varying,
+    image_data text NOT NULL,
+    palette jsonb DEFAULT '{}'::jsonb,
+    usage_count integer DEFAULT 1,
+    created_by uuid,
     created_at timestamp without time zone DEFAULT CURRENT_TIMESTAMP
 );
 

@@ -39,6 +39,8 @@ import expenseRoutes from './routes/expenses.js';
 import scheduleRoutes from './routes/schedule.js';
 import giftsRoutes from './routes/gifts.js';
 import iapRoutes from './routes/iapRoutes.js';
+import invitesRoutes from './routes/invites.js';
+import { renderInviteCardPng } from './services/inviteRenderer.js';
 
 const app = express();
 
@@ -94,11 +96,11 @@ app.use(helmet({
     contentSecurityPolicy: {
         directives: {
             defaultSrc: ["'self'"],
-            connectSrc: ["'self'", "https://events.hosteze.app", "https://gatherly-backend-3vmv.onrender.com"],
+            connectSrc: ["'self'", "https://hosteze.app", "https://events.hosteze.app", "https://gatherly-backend-3vmv.onrender.com"],
             styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
             fontSrc: ["'self'", "https://fonts.gstatic.com"],
-            scriptSrc: ["'self'", "'unsafe-inline'", "https://events.hosteze.app"],
-            imgSrc: ["'self'", "data:", "https://events.hosteze.app", "https://gatherly-backend-3vmv.onrender.com"],
+            scriptSrc: ["'self'", "'unsafe-inline'", "https://hosteze.app", "https://events.hosteze.app"],
+            imgSrc: ["'self'", "data:", "blob:", "https://res.cloudinary.com", "https://hosteze.app", "https://events.hosteze.app", "https://gatherly-backend-3vmv.onrender.com"],
         },
     },
     crossOriginEmbedderPolicy: false, // Disabled explicitly as it breaks cross-origin images (Cloudinary, Google, etc.)
@@ -125,6 +127,7 @@ const allowedOrigins = [
     'https://localhost',       // Capacitor HTTPS mode
     'https://gatherly-backend-3vmv.onrender.com', // Production backend (for invite.html)
     'https://events.hosteze.app', // Custom domain
+    'https://hosteze.app', // Primary domain
 ].filter(Boolean);
 
 app.use(cors({
@@ -203,9 +206,10 @@ app.use('/uploads', express.static(path.join(path.resolve(), 'uploads')));
 
 // Upload Routes — require auth so this isn't an open pipe into Cloudinary.
 app.use('/api/upload', authMiddleware, uploadRoutes);
+app.use('/api', invitesRoutes);
 
-// AI Invitation Generation Route
-app.post('/api/events/:id/ai-invite', authMiddleware, requireProTier, async (req, res) => {
+// AI Invitation Generation Route (Free for all hosts to power viral invites)
+app.post('/api/events/:id/ai-invite', aiLimiter, authMiddleware, async (req, res) => {
     try {
         const eventId = req.params.id;
         const { tone = 'Standard', theme = 'None' } = req.body;
@@ -244,7 +248,7 @@ app.post('/api/events/:id/ai-invite', authMiddleware, requireProTier, async (req
 });
 
 // AI Task Breakdown Route
-app.post('/api/events/:id/tasks/generate', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:id/tasks/generate', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const eventId = req.params.id;
         const { prompt } = req.body;
@@ -283,7 +287,7 @@ app.post('/api/events/:id/tasks/generate', authMiddleware, requireProTier, async
 });
 
 // AI Vendor Quote Analyzer Route
-app.post('/api/events/:id/vendors/analyze', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:id/vendors/analyze', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const eventId = req.params.id;
         const { quoteText } = req.body;
@@ -320,15 +324,14 @@ app.post('/api/events/:id/vendors/analyze', authMiddleware, requireProTier, asyn
     }
 });
 
-// AI Image Invitation Generation Route
-app.post('/api/events/:id/ai-invite-image', authMiddleware, requireProTier, async (req, res) => {
+// AI Image Invitation Generation Route (Upgraded to themed poster renderer)
+app.post('/api/events/:id/ai-invite-image', aiLimiter, authMiddleware, async (req, res) => {
     try {
         const eventId = req.params.id;
-        const { tone = 'Standard', theme = 'None' } = req.body;
+        const { tone = 'Casual', theme = '' } = req.body || {};
 
-        // Verify user owns the event
         const eventResult = await query(
-            'SELECT title, description, date, location, data FROM events WHERE id = $1 AND user_id = $2',
+            'SELECT id, title, description, date, location, data FROM events WHERE id = $1 AND user_id = $2',
             [eventId, req.user.id]
         );
 
@@ -343,93 +346,27 @@ app.post('/api/events/:id/ai-invite-image', authMiddleware, requireProTier, asyn
             date: dbEvent.date,
             time: dbEvent.data?.time || 'TBD',
             eventType: dbEvent.data?.eventType || 'General',
-            venue: { name: dbEvent.location || 'TBD', address: '' }
+            venue: dbEvent.data?.venue || { name: dbEvent.location || 'TBD', address: '' }
         };
-
-        console.log(`[AI-IMAGE-INVITE] Processing image request for Event ID: ${eventId}, Tone: ${tone}`);
 
         const inviteData = await generateImageInvitationData(eventData, tone, theme);
-
-        // Fallbacks in case AI misses parameters
-        const bg = inviteData.colors?.background || '#ffffff';
-        const txt = inviteData.colors?.primaryText || '#000000';
-        const accent = inviteData.colors?.accent || '#6366f1';
-        const hFont = inviteData.typography?.headlineFont || 'Georgia, serif';
-        const bFont = inviteData.typography?.bodyFont || 'Arial, sans-serif';
-
-        // Helper to wrap SVG text into multiple lines
-        const wrapText = (text, maxChars) => {
-            if (!text) return [];
-            const words = text.split(' ');
-            let lines = [];
-            let currentLine = '';
-            for (let word of words) {
-                if ((currentLine + word).length > maxChars) {
-                    lines.push(currentLine.trim());
-                    currentLine = word + ' ';
-                } else {
-                    currentLine += word + ' ';
-                }
-            }
-            if (currentLine.trim()) lines.push(currentLine.trim());
-            return lines;
+        const mergedForPoster = {
+            ...dbEvent,
+            data: {
+                ...(dbEvent.data || {}),
+                inviteDesign: {
+                    ...(dbEvent.data?.inviteDesign || {}),
+                    themeId: inviteData.themeId,
+                    supertitle: inviteData.content?.supertitle,
+                    headline: inviteData.content?.headline,
+                    vibeTag: inviteData.content?.footer,
+                },
+            },
         };
 
-        const headlineLines = wrapText(inviteData.content?.headline || dbEvent.title, 18);
-        const locationLines = wrapText(inviteData.content?.location || 'Location TBD', 35);
-        const footerLines = wrapText(inviteData.content?.footer || 'Please RSVP', 35);
-
-        // Construct SVG String
-        const svgString = `
-        <svg width="800" height="1200" xmlns="http://www.w3.org/2000/svg">
-            <!-- Background -->
-            <rect width="800" height="1200" fill="${bg}" />
-            
-            <!-- Accents -->
-            <circle cx="400" cy="150" r="600" fill="${accent}" opacity="0.1" />
-            <circle cx="800" cy="1050" r="450" fill="${accent}" opacity="0.1" />
-
-            <!-- Content Area -->
-            <g transform="translate(100, 300)" font-family="${hFont}" text-anchor="middle" fill="${txt}">
-                
-                <text x="300" y="0" font-size="24" font-family="${bFont}" letter-spacing="6" fill="${accent}">
-                    ${inviteData.content?.supertitle || 'YOU ARE INVITED'}
-                </text>
-                
-                <!-- Headline with multi-line support -->
-                <text x="300" y="120" font-size="64" font-weight="bold">
-                    ${headlineLines.map((line, i) => `<tspan x="300" dy="${i === 0 ? 0 : 70}">${line}</tspan>`).join('')}
-                </text>
-                
-                <text x="300" y="320" font-size="36" font-family="${bFont}">
-                    ${inviteData.content?.dateAndTime || 'Date TBD'}
-                </text>
-                
-                <!-- Location with multi-line support -->
-                <text x="300" y="420" font-size="28" font-family="${bFont}" opacity="0.8">
-                    ${locationLines.map((line, i) => `<tspan x="300" dy="${i === 0 ? 0 : 35}">${line}</tspan>`).join('')}
-                </text>
-                
-                <!-- Line Separator -->
-                <line x1="150" y1="560" x2="450" y2="560" stroke="${accent}" stroke-width="3" />
-
-                <text x="300" y="680" font-size="28" font-family="${bFont}" fill="${accent}">
-                    ${footerLines.map((line, i) => `<tspan x="300" dy="${i === 0 ? 0 : 35}">${line}</tspan>`).join('')}
-                </text>
-            </g>
-        </svg>`;
-
-        console.log('[AI-IMAGE-INVITE] Rasterizing SVG to PNG buffer...');
-
-        // Rasterize to PNG using sharp
-        const pngBuffer = await sharp(Buffer.from(svgString))
-            .png()
-            .toBuffer();
+        const pngBuffer = await renderInviteCardPng(mergedForPoster, { mode: 'poster' });
         const base64Image = `data:image/png;base64,${pngBuffer.toString('base64')}`;
-
-        console.log('[AI-IMAGE-INVITE] Successfully generated image buffer');
         res.json({ image: base64Image });
-
     } catch (error) {
         console.error('[AI-IMAGE-INVITE] Request failed with error:', error);
         res.status(500).json({ error: 'Failed to generate visual invitation', details: error.message });
@@ -480,11 +417,23 @@ app.post('/api/ai/chat', authMiddleware, requireProTier, async (req, res) => {
 
         let result = null;
 
+        const verifyUserOwnsEvent = async (targetEventId) => {
+            if (!targetEventId) return false;
+            const ownership = await query(
+                'SELECT id FROM events WHERE id = $1 AND user_id = $2',
+                [targetEventId, req.user.id]
+            );
+            return ownership.rows.length > 0;
+        };
+
         // Execute action based on parsed intent
         switch (intent.action) {
             case 'ADD_GUESTS': {
-                const guestEventId = intent.data?.eventId || context.eventId;
+                const guestEventId = intent.data?.eventId || context?.eventId;
                 if (intent.data?.guests && Array.isArray(intent.data.guests) && guestEventId) {
+                    if (!(await verifyUserOwnsEvent(guestEventId))) {
+                        return res.status(403).json({ error: 'Not authorized to modify this event' });
+                    }
                     const guestsAdded = [];
                     for (const guest of intent.data.guests) {
                         const guestId = uuidv4();
@@ -503,8 +452,11 @@ app.post('/api/ai/chat', authMiddleware, requireProTier, async (req, res) => {
             }
 
             case 'ADD_EXPENSE': {
-                const expenseEventId = intent.data?.eventId || context.eventId;
+                const expenseEventId = intent.data?.eventId || context?.eventId;
                 if (intent.data && expenseEventId) {
+                    if (!(await verifyUserOwnsEvent(expenseEventId))) {
+                        return res.status(403).json({ error: 'Not authorized to modify this event' });
+                    }
                     // Make sure budget exists first to avoid foreign key issues
                     await query(
                         'INSERT INTO budgets (id, event_id, total_budget, currency) VALUES ($1, $2, $3, $4) ON CONFLICT (event_id) DO NOTHING',
@@ -541,8 +493,11 @@ app.post('/api/ai/chat', authMiddleware, requireProTier, async (req, res) => {
                 break;
 
             case 'UPDATE_EVENT': {
-                const updateEventId = intent.data?.eventId || context.eventId;
+                const updateEventId = intent.data?.eventId || context?.eventId;
                 if (intent.data && updateEventId) {
+                    if (!(await verifyUserOwnsEvent(updateEventId))) {
+                        return res.status(403).json({ error: 'Not authorized to modify this event' });
+                    }
                     const updates = [];
                     const values = [];
                     let valIdx = 1;
@@ -573,11 +528,14 @@ app.post('/api/ai/chat', authMiddleware, requireProTier, async (req, res) => {
             }
 
             case 'RSVP_GUEST': {
-                const rsvpEventId = intent.data?.eventId || context.eventId;
+                const rsvpEventId = intent.data?.eventId || context?.eventId;
                 if (intent.data?.guestName && rsvpEventId) {
+                    if (!(await verifyUserOwnsEvent(rsvpEventId))) {
+                        return res.status(403).json({ error: 'Not authorized to modify this event' });
+                    }
                     const guestQuery = await query(
                         'SELECT id FROM guests WHERE event_id = $1 AND name ILIKE $2 LIMIT 1',
-                        [rsvpEventId, `% ${intent.data.guestName}% `]
+                        [rsvpEventId, `%${intent.data.guestName}%`]
                     );
 
                     if (guestQuery.rows.length > 0) {
@@ -585,8 +543,8 @@ app.post('/api/ai/chat', authMiddleware, requireProTier, async (req, res) => {
                         const status = intent.data.status !== undefined ? intent.data.status : true;
 
                         await query(
-                            'UPDATE guests SET rsvp = $1 WHERE id = $2',
-                            [status, guestId]
+                            'UPDATE guests SET rsvp = $1 WHERE id = $2 AND event_id = $3',
+                            [status, guestId, rsvpEventId]
                         );
                         result = { success: true, guestId, status };
                     } else {
@@ -601,8 +559,11 @@ app.post('/api/ai/chat', authMiddleware, requireProTier, async (req, res) => {
             }
 
             case 'REMOVE_GUEST': {
-                const removeEventId = intent.data?.eventId || context.eventId;
+                const removeEventId = intent.data?.eventId || context?.eventId;
                 if (intent.data?.guestName && removeEventId) {
+                    if (!(await verifyUserOwnsEvent(removeEventId))) {
+                        return res.status(403).json({ error: 'Not authorized to modify this event' });
+                    }
                     const guestQuery = await query(
                         'SELECT id FROM guests WHERE event_id = $1 AND name ILIKE $2 LIMIT 1',
                         [removeEventId, `%${intent.data.guestName}%`]
@@ -937,16 +898,22 @@ app.post('/api/auth/verify-otp', authLimiter, async (req, res) => {
 
         // Find the user by whichever channel they authenticated with.
         let result;
-        let last10 = null;
+        const canonicalPhone = norm.channel === 'sms' ? normalizePhone(norm.identifier) || norm.identifier : null;
         if (norm.channel === 'email') {
             result = await query('SELECT * FROM users WHERE email = $1', [norm.identifier]);
         } else {
-            last10 = normalizePhone(norm.identifier)?.replace(/\D/g, '').slice(-8);
             result = await query(
                 `SELECT * FROM users WHERE
-                 phone IS NOT NULL AND
-                 RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 8) = $1`,
-                [last10]
+                 phone IS NOT NULL AND (
+                   phone = $1
+                   OR REGEXP_REPLACE(phone, '[^0-9+]', '', 'g') = $1
+                   OR (
+                     LEFT(TRIM(phone), 1) != '+'
+                     AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) = 10
+                     AND ('+91' || REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) = $1
+                   )
+                 )`,
+                [canonicalPhone]
             );
         }
 
@@ -974,13 +941,21 @@ app.post('/api/auth/verify-otp', authLimiter, async (req, res) => {
                 await query(
                     `INSERT INTO users(id, name, phone, password, email_verified)
                      VALUES($1, $2, $3, $4, $5)`,
-                    [userId, displayName, norm.identifier, randomPassword, true]
+                    [userId, displayName, canonicalPhone, randomPassword, true]
                 );
                 await query(
                     `UPDATE guests SET user_id = $1
                      WHERE user_id IS NULL AND phone IS NOT NULL
-                     AND RIGHT(REGEXP_REPLACE(phone, '[^0-9]', '', 'g'), 8) = $2`,
-                    [userId, last10]
+                     AND (
+                       phone = $2
+                       OR REGEXP_REPLACE(phone, '[^0-9+]', '', 'g') = $2
+                       OR (
+                         LEFT(TRIM(phone), 1) != '+'
+                         AND LENGTH(REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) = 10
+                         AND ('+91' || REGEXP_REPLACE(phone, '[^0-9]', '', 'g')) = $2
+                       )
+                     )`,
+                    [userId, canonicalPhone]
                 );
             }
 
@@ -1028,12 +1003,18 @@ app.post('/api/auth/verify-otp', authLimiter, async (req, res) => {
 app.get('/reset-password', (req, res) => {
     const { token } = req.query;
 
-    if (!token) {
+    if (!token || typeof token !== 'string') {
         return res.status(400).send('Missing reset token');
     }
 
+    if (!/^[A-Za-z0-9_-]{16,256}$/.test(token)) {
+        return res.status(400).send('Invalid reset token format');
+    }
+
     // Redirect to custom URL scheme that opens the app
-    const appDeepLink = `hosteze://reset-password?token=${token}`;
+    const appDeepLink = `hosteze://reset-password?token=${encodeURIComponent(token)}`;
+    const safeHref = appDeepLink.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    const safeJsDeepLink = JSON.stringify(appDeepLink);
 
     // HTML page that redirects to app, with fallback
     res.send(`
@@ -1083,14 +1064,14 @@ app.get('/reset-password', (req, res) => {
             <div class="container">
                 <div class="spinner"></div>
                 <h1>Opening HostEze App...</h1>
-                <p>If the app doesn't open automatically, <a href="${appDeepLink}">click here</a>.</p>
+                <p>If the app doesn't open automatically, <a href="${safeHref}">click here</a>.</p>
                 <p style="font-size: 14px; margin-top: 40px;">
                     Don't have the app? <a href="https://play.google.com/store">Download from Play Store</a>
                 </p>
             </div>
             <script>
                 // Attempt to open the app
-                window.location.href = '${appDeepLink}';
+                window.location.href = ${safeJsDeepLink};
                 
                 // Fallback: if app doesn't open in 2 seconds, show instructions
                 setTimeout(() => {
@@ -1102,52 +1083,84 @@ app.get('/reset-password', (req, res) => {
     `);
 });
 
-// OpenGraph tag interceptor (Serve index.html with OG tags)
+// OpenGraph tag interceptor (Serve index.html with rich dynamic OG poster tags)
 app.get('/invite/:id', async (req, res, next) => {
     try {
         const eventId = req.params.id;
 
-        // Find event details for OpenGraph tags
         const eventResult = await query(
-            'SELECT title, description, cover_image_url FROM events WHERE id = $1',
+            'SELECT title, date, location, description, cover_image_url, data FROM events WHERE id = $1',
             [eventId]
         );
 
-        // Fallback to static serving/SPA fallback if event not found
         if (eventResult.rows.length === 0) {
             return next();
         }
 
         const event = eventResult.rows[0];
+        const candidatePaths = [
+            frontendPath ? path.join(frontendPath, 'index.html') : null,
+            path.join(path.resolve(), '..', 'frontend', 'dist', 'index.html'),
+            path.join(path.resolve(), '..', 'frontend', 'index.html'),
+        ].filter(Boolean);
 
-        // Path to built frontend index.html
-        // Assuming current directory structure runs from backend/
-        const indexPath = path.join(path.resolve(), '..', 'frontend', 'dist', 'index.html');
-
-        if (!fs.existsSync(indexPath)) {
-            console.warn('index.html not found, falling back to Next() middleware');
+        const indexPath = candidatePaths.find((p) => fs.existsSync(p));
+        if (!indexPath) {
+            console.warn('index.html not found, falling back to next() middleware');
             return next();
         }
 
-        let html = fs.readFileSync(indexPath, 'utf-8');
+        const html = fs.readFileSync(indexPath, 'utf-8');
         const $ = cheerio.load(html);
 
-        const title = `You're invited: ${event.title || 'Event'}`;
-        const description = event.description || 'Join us for this special event. RSVP inside.';
-        const imageUrl = event.cover_image_url || 'https://events.hosteze.app/og-default.jpg';
-        const url = `https://events.hosteze.app/invite/${eventId}`;
+        const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+        const host = req.get('host') || 'events.hosteze.app';
+        const origin = process.env.PUBLIC_APP_URL
+            ? process.env.PUBLIC_APP_URL.replace(/\/$/, '')
+            : `${proto}://${host}`;
 
-        // Inject OpenGraph Meta Tags
-        $('head').append(`<meta property="og:title" content="${title}">`);
-        $('head').append(`<meta property="og:description" content="${description}">`);
-        $('head').append(`<meta property="og:image" content="${imageUrl}">`);
-        $('head').append(`<meta property="og:url" content="${url}">`);
+        const design = event.data?.inviteDesign || {};
+        const dateSnippet = event.date
+            ? new Date(event.date).toLocaleDateString('en-US', {
+                  weekday: 'short',
+                  month: 'short',
+                  day: 'numeric',
+              })
+            : null;
+        const detailsPrefix = [dateSnippet, event.location].filter(Boolean).join(' • ');
+        const title = `✨ ${design.headline || event.title || "You're Invited!"}`;
+        const description = [
+            detailsPrefix,
+            design.message || event.description || 'Tap to RSVP in 10 seconds & get your QR entry pass.',
+        ]
+            .filter(Boolean)
+            .join(' — ')
+            .slice(0, 220);
 
-        // Twitter Card Meta Tags
-        $('head').append(`<meta name="twitter:card" content="summary_large_image">`);
-        $('head').append(`<meta name="twitter:title" content="${title}">`);
-        $('head').append(`<meta name="twitter:description" content="${description}">`);
-        $('head').append(`<meta name="twitter:image" content="${imageUrl}">`);
+        const hasHttpsCover =
+            typeof event.cover_image_url === 'string' && /^https?:\/\//.test(event.cover_image_url);
+        const versionParam = design.updatedAt ? `?v=${encodeURIComponent(design.updatedAt)}` : '';
+        const imageUrl = hasHttpsCover
+            ? event.cover_image_url
+            : `${origin}/api/public/events/${encodeURIComponent(eventId)}/og-card.png${versionParam}`;
+        const url = `${origin}/invite/${encodeURIComponent(eventId)}`;
+
+        const metaTags = [
+            ['property', 'og:type', 'website'],
+            ['property', 'og:title', title],
+            ['property', 'og:description', description],
+            ['property', 'og:image', imageUrl],
+            ['property', 'og:image:width', '1200'],
+            ['property', 'og:image:height', '630'],
+            ['property', 'og:url', url],
+            ['name', 'twitter:card', 'summary_large_image'],
+            ['name', 'twitter:title', title],
+            ['name', 'twitter:description', description],
+            ['name', 'twitter:image', imageUrl],
+        ];
+        for (const [keyAttr, keyVal, contentVal] of metaTags) {
+            $('head').append($('<meta>').attr(keyAttr, keyVal).attr('content', String(contentVal)));
+        }
 
         res.send($.html());
     } catch (error) {
@@ -1450,10 +1463,16 @@ app.put('/api/events/:id', authMiddleware, async (req, res) => {
             extraData.venue = venue;
         }
 
-        // Store catering, tasks, venue, and other fields in data jsonb column
-        // ALSO update country column if provided
+        // Store catering, tasks, venue, and other fields in data jsonb column while preserving inviteDesign & aiArtUsed
         await query(
-            'UPDATE events SET title = $1, date = $2, location = $3, description = $4, country = COALESCE($5, country), data = $6 WHERE id = $7 AND user_id = $8',
+            `UPDATE events
+             SET title = $1,
+                 date = $2,
+                 location = $3,
+                 description = $4,
+                 country = COALESCE($5, country),
+                 data = COALESCE(data, '{}'::jsonb) || $6::jsonb
+             WHERE id = $7 AND user_id = $8`,
             [
                 title,
                 date || null,
@@ -2131,16 +2150,15 @@ app.post('/api/events/:eventId/invite-group/:groupId', authMiddleware, async (re
 app.put('/api/events/:eventId/guests/:guestId/rsvp', async (req, res) => {
     try {
         const { eventId, guestId } = req.params;
-        const { rsvp } = req.body;
+        const { rsvp, rsvpStatus } = req.body;
+        const normalizedBool =
+            rsvpStatus === 'maybe' ? null : rsvp === true ? true : rsvp === false ? false : null;
+        const normalizedStatus =
+            rsvpStatus || (rsvp === true ? 'going' : rsvp === false ? 'declined' : 'maybe');
 
-        // Validating inputs
-        // console.log(`Public RSVP attempt for Event: ${eventId}, Guest: ${guestId}, Response: ${rsvp}`);
-
-        // Security check: Ensure the guest actually belongs to this event
-        // We removed rsvp_details and rsvp_time as they might not exist in the schema
         const result = await query(
-            'UPDATE guests SET rsvp = $1 WHERE id = $2 AND event_id = $3 RETURNING *',
-            [rsvp, guestId, eventId]
+            'UPDATE guests SET rsvp = $1, rsvp_status = $2, rsvp_updated_at = CURRENT_TIMESTAMP WHERE id = $3 AND event_id = $4 RETURNING *',
+            [normalizedBool, normalizedStatus, guestId, eventId]
         );
 
         if (result.rowCount === 0) {
@@ -2243,106 +2261,7 @@ app.post('/api/events/:eventId/guests/:guestId/checkin', authMiddleware, async (
 
 
 // === PUBLIC ROUTES (for RSVP) ===
-app.get('/api/public/events/:id', async (req, res) => {
-    try {
-        // console.log(`Fetch public event: ${req.params.id}, Guest query: ${req.query.guest}`);
-        const eventsResult = await query(
-            'SELECT e.*, u.name as user_name FROM events e LEFT JOIN users u ON e.user_id = u.id WHERE e.id = $1', 
-            [req.params.id]
-        );
-
-        if (eventsResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Event not found' });
-        }
-
-        const event = eventsResult.rows[0];
-
-        // If guest ID is provided in query, fetch that guest's details
-        if (req.query.guest) {
-            const guestResult = await query(
-                'SELECT * FROM guests WHERE id = $1 AND event_id = $2',
-                [req.query.guest, req.params.id]
-            );
-
-            if (guestResult.rows.length > 0) {
-                event.currentUserGuest = guestResult.rows[0];
-            }
-        }
-
-        res.json(event);
-    } catch (error) {
-        console.error('Fetch public event error:', error);
-        res.status(500).json({ error: 'Server error' });
-    }
-});
-
-// Public RSVP submission endpoint
-app.post('/api/public/events/:eventId/rsvp', async (req, res) => {
-    try {
-        const { eventId } = req.params;
-        const { name, email, phone, response, plusOnes, dietaryRestrictions } = req.body;
-
-        // Verify event exists
-        const eventResult = await query('SELECT id FROM events WHERE id = $1', [eventId]);
-        if (eventResult.rows.length === 0) {
-            return res.status(404).json({ error: 'Event not found' });
-        }
-
-        // Convert response to boolean
-        const rsvpValue = response === 'yes' ? true : response === 'no' ? false : null;
-
-        // Check if guest already exists (by email or phone)
-        let existingGuest = null;
-        if (email || phone) {
-            const guestQuery = email && phone
-                ? 'SELECT * FROM guests WHERE event_id = $1 AND (email = $2 OR phone = $3)'
-                : email
-                    ? 'SELECT * FROM guests WHERE event_id = $1 AND email = $2'
-                    : 'SELECT * FROM guests WHERE event_id = $1 AND phone = $2';
-
-            const params = email && phone
-                ? [eventId, email, phone]
-                : email
-                    ? [eventId, email]
-                    : [eventId, phone];
-
-            const guestResult = await query(guestQuery, params);
-            if (guestResult.rows.length > 0) {
-                existingGuest = guestResult.rows[0];
-            }
-        }
-
-        let guest;
-        if (existingGuest) {
-            // Update existing guest
-            const updateResult = await query(
-                `UPDATE guests 
-                 SET name = COALESCE($1, name), 
-                     email = COALESCE($2, email), 
-                     phone = COALESCE($3, phone),
-                     rsvp = $4,
-                     expected_party_size = COALESCE($5, expected_party_size)
-                 WHERE id = $6 AND event_id = $7
-                 RETURNING *`,
-                [name, email, phone, rsvpValue, plusOnes || 1, existingGuest.id, eventId]
-            );
-            guest = updateResult.rows[0];
-        } else {
-            // Create new guest
-            const guestId = uuidv4();
-            const insertResult = await query(
-                'INSERT INTO guests (id, event_id, name, email, phone, rsvp, expected_party_size) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
-                [guestId, eventId, name, email || null, phone || null, rsvpValue, plusOnes || 1]
-            );
-            guest = insertResult.rows[0];
-        }
-
-        res.json({ success: true, message: 'RSVP submitted successfully', guest });
-    } catch (error) {
-        console.error('Public RSVP error:', error);
-        res.status(500).json({ error: 'Server error: ' + error.message });
-    }
-});
+// Handled by ./routes/invites.js (/api/public/events/:id, /api/public/events/:eventId/rsvp, og-card.png, poster.png)
 
 // === INVITE/RSVP ROUTES ===
 // Note: /invite/:eventId is now handled by the React app (see bottom of file)
@@ -2982,7 +2901,7 @@ app.use('/api/contact-groups', contactGroupsRoutes);
 app.use('/api/iap', iapRoutes);
 
 // Receipt Analysis Endpoint (Pro Feature)
-app.post('/api/gemini/analyze-receipt', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/gemini/analyze-receipt', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const { image, mimeType } = req.body;
 
@@ -3156,7 +3075,7 @@ app.use(express.static(frontendPath));
 /**
  * Get AI-powered budget suggestions
  */
-app.post('/api/events/:eventId/ai/budget-suggestions', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:eventId/ai/budget-suggestions', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     console.log('🤖 AI Budget Suggestions Request:', {
         eventId: req.params.eventId,
         userId: req.user?.id,
@@ -3210,7 +3129,7 @@ app.post('/api/events/:eventId/ai/budget-suggestions', authMiddleware, requirePr
 /**
  * Get AI-powered menu suggestions
  */
-app.post('/api/events/:eventId/ai/menu-suggestions', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:eventId/ai/menu-suggestions', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const eventId = req.params.eventId;
 
@@ -3259,7 +3178,7 @@ app.post('/api/events/:eventId/ai/menu-suggestions', authMiddleware, requireProT
 /**
  * Get AI-powered decor ideas
  */
-app.post('/api/events/:eventId/ai/decor-ideas', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:eventId/ai/decor-ideas', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const eventId = req.params.eventId;
 
@@ -3304,7 +3223,7 @@ app.post('/api/events/:eventId/ai/decor-ideas', authMiddleware, requireProTier, 
 /**
  * Get AI-powered cost optimization
  */
-app.post('/api/events/:eventId/ai/cost-optimization', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:eventId/ai/cost-optimization', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const eventId = req.params.eventId;
 
@@ -3360,63 +3279,10 @@ app.post('/api/events/:eventId/ai/cost-optimization', authMiddleware, requirePro
     }
 });
 
-// ============================================================================
-// FRONTEND SERVING (Must be last)
-// ============================================================================
-
-// SPA fallback - serve index.html for all non-API/non-asset routes
-app.get('*', (req, res) => {
-    // Don't serve index.html for API routes or static assets
-    if (req.path.startsWith('/api/') || req.path.startsWith('/assets/')) {
-        return res.status(404).json({ error: 'Not found' });
-    }
-
-    const indexPath = path.join(frontendPath, 'index.html');
-    res.sendFile(indexPath, (err) => {
-        if (err) {
-            console.error('Error serving index.html:', err);
-            res.status(500).send('Frontend not available');
-        }
-    });
-});
-
-// Debug endpoint to list available Gemini models
-app.get('/api/debug/gemini-models', async (req, res) => {
-    try {
-        const apiKey = process.env.GEMINI_API_KEY;
-        if (!apiKey) {
-            return res.status(500).json({ error: 'GEMINI_API_KEY not set' });
-        }
-
-        // Direct fetch to list models
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
-        const data = await response.json();
-
-        res.json({
-            keyConfigured: true,
-            keyPrefix: apiKey.substring(0, 5) + '...',
-            availableModels: data
-        });
-    } catch (error) {
-        res.status(500).json({ error: error.message, stack: error.stack });
-    }
-});
-
-// Ad-hoc migration endpoint
-app.get('/api/debug/run-migration', async (req, res) => {
-    try {
-        const { query: dbQuery } = await import('./db/connection.js');
-        await dbQuery(`ALTER TABLE events ADD COLUMN IF NOT EXISTS country VARCHAR(10) DEFAULT 'US';`);
-        res.json({ success: true, message: 'Migration executed: Added country column' });
-    } catch (error) {
-        res.status(500).json({ error: error.message });
-    }
-});
-
 /**
  * Get AI-powered venue details
  */
-app.post('/api/events/:eventId/ai/venue-details', authMiddleware, requireProTier, async (req, res) => {
+app.post('/api/events/:eventId/ai/venue-details', aiLimiter, authMiddleware, requireProTier, async (req, res) => {
     try {
         const eventId = req.params.eventId;
 
@@ -3453,23 +3319,47 @@ app.post('/api/events/:eventId/ai/venue-details', authMiddleware, requireProTier
     }
 });
 
-// Initialize database and start server
+// ============================================================================
+// FRONTEND SERVING (Must be last)
+// ============================================================================
+
+// SPA fallback - serve index.html for all non-API/non-asset routes
+app.get('*', (req, res) => {
+    // Don't serve index.html for API routes or static assets
+    if (req.path.startsWith('/api/') || req.path.startsWith('/assets/')) {
+        return res.status(404).json({ error: 'Not found' });
+    }
+
+    const indexPath = path.join(frontendPath, 'index.html');
+    res.sendFile(indexPath, (err) => {
+        if (err) {
+            console.error('Error serving index.html:', err);
+            res.status(500).send('Frontend not available');
+        }
+    });
+});
+
+// Initialize database and start server (skip auto-listen under Jest tests)
 const PORT = process.env.PORT || 3001;
 
-initializeDatabase()
-    .then(() => {
-        // Initialize Twilio
-        initTwilio();
+if (process.env.NODE_ENV !== 'test') {
+    initializeDatabase()
+        .then(() => {
+            // Initialize Twilio
+            initTwilio();
 
-        // Start reminder cron job
-        startReminderCron();
+            // Start reminder cron job
+            startReminderCron();
 
-        app.listen(PORT, () => {
-            console.log(`✓ Server running on port ${PORT}`);
+            app.listen(PORT, () => {
+                console.log(`✓ Server running on port ${PORT}`);
+            });
+        })
+        .catch(err => {
+            console.error('Failed to initialize database:', err);
+            process.exit(1);
         });
-    })
-    .catch(err => {
-        console.error('Failed to initialize database:', err);
-        process.exit(1);
-    });
+}
+
+export default app;
 

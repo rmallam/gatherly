@@ -8,8 +8,9 @@ import ContactPicker from '../components/ContactPicker';
 import ContactSelector from '../components/ContactSelector';
 import UpgradeModal from '../components/UpgradeModal';
 import { exportAllGuests, exportCheckedInGuests, downloadCSV } from '../utils/csvExport';
-import { UserPlus, QrCode, Search, CheckCircle2, ArrowLeft, Users, Upload, Smartphone, Download, Share2, Plus, X, MessageCircle, Trash2, Wand2 } from 'lucide-react';
+import { UserPlus, QrCode, Search, CheckCircle2, ArrowLeft, Users, Upload, Smartphone, Download, Share2, Plus, X, MessageCircle, Trash2, Wand2, Copy } from 'lucide-react';
 import GenerateInviteModal from '../components/GenerateInviteModal';
+import { getGroupInviteUrl, getPersonalInviteUrl, buildCleanWhatsAppInviteText } from '../utils/inviteThemes';
 import CategoryTourWrapper from '../components/tours/CategoryTourWrapper';
 import { useBackButton } from '../hooks/useBackButton';
 import { Share } from '@capacitor/share';
@@ -39,6 +40,7 @@ const EventDetails = () => {
     const [isBulkSending, setIsBulkSending] = useState(false);
     const [showAiInviteModal, setShowAiInviteModal] = useState(false);
     const [customInviteText, setCustomInviteText] = useState('');
+    const [copiedGroupInvite, setCopiedGroupInvite] = useState(false);
 
     useBackButton(() => setShowQR(null), !!showQR);
     useBackButton(() => setShowBulkImport(false), showBulkImport);
@@ -243,10 +245,8 @@ const EventDetails = () => {
                 return;
             }
 
-            const baseUrl = import.meta.env.VITE_APP_URL || 'https://events.hosteze.app';
-
-            const guestQRUrl = `${baseUrl}/invite/${id}?guest=${guest.id}`;
-            const isImage = customInviteText?.startsWith('data:image');
+            const guestQRUrl = getPersonalInviteUrl(id, guest.id);
+            const isImage = typeof customInviteText === 'string' && customInviteText.startsWith('data:image');
 
             if (isImage) {
                 await shareImageInvite(guest, guestQRUrl);
@@ -255,8 +255,7 @@ const EventDetails = () => {
                 return;
             }
 
-            const baseText = customInviteText ? customInviteText : `You're invited to ${event.title}!\n\nEvent Details:\n${event.venue?.name ? `Venue: ${event.venue.name}${event.venue.address ? `, ${event.venue.address}` : ''}\n` : event.location ? `Location: ${event.location}\n` : ''}${event.date ? `Date: ${new Date(event.date).toLocaleDateString()}\n` : ''}${event.time ? `Time: ${event.time}\n` : ''}`;
-            const inviteText = `${baseText}\n\n👇 Click for your Entry Ticket & RSVP:\n${guestQRUrl}\n\n📱 Download the HostEze app:\nPlay Store: https://play.google.com/store/apps/details?id=com.hosteze.app\nApp Store: https://apps.apple.com/app/hosteze`;
+            const inviteText = buildCleanWhatsAppInviteText(event, guestQRUrl, guest.name);
 
             const cleanPhone = (guest.phone || '').replace(/\D/g, '');
             const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(inviteText)}`;
@@ -290,14 +289,11 @@ const EventDetails = () => {
         setIsBulkSending(true);
 
         try {
-            const baseUrl = import.meta.env.VITE_APP_URL || 'https://events.hosteze.app';
-
             for (let i = 0; i < guestsToInvite.length; i++) {
                 const guest = guestsToInvite[i];
 
-                const guestQRUrl = `${baseUrl}/invite/${id}?guest=${guest.id}`;
-                const baseText = customInviteText ? customInviteText : `You're invited to ${event.title}!\n\nEvent Details:\n${event.venue?.name ? `Venue: ${event.venue.name}${event.venue.address ? `, ${event.venue.address}` : ''}\n` : event.location ? `Location: ${event.location}\n` : ''}${event.date ? `Date: ${new Date(event.date).toLocaleDateString()}\n` : ''}${event.time ? `Time: ${event.time}\n` : ''}`;
-                const inviteText = `${baseText}\n\n👇 Click for your Entry Ticket & RSVP:\n${guestQRUrl}\n\n📱 Download the HostEze app:\nPlay Store: https://play.google.com/store/apps/details?id=com.hosteze.app\nApp Store: https://apps.apple.com/app/hosteze`;
+                const guestQRUrl = getPersonalInviteUrl(id, guest.id);
+                const inviteText = buildCleanWhatsAppInviteText(event, guestQRUrl, guest.name);
 
                 const cleanPhone = (guest.phone || '').replace(/\D/g, '');
                 const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(inviteText)}`;
@@ -345,10 +341,8 @@ const EventDetails = () => {
         try {
             setInvitingGuest(guest.id);
 
-            const baseUrl = import.meta.env.VITE_APP_URL || 'https://events.hosteze.app';
-
-            const guestQRUrl = `${baseUrl}/invite/${id}?guest=${guest.id}`;
-            const isImage = customInviteText?.startsWith('data:image');
+            const guestQRUrl = getPersonalInviteUrl(id, guest.id);
+            const isImage = typeof customInviteText === 'string' && customInviteText.startsWith('data:image');
 
             if (isImage) {
                 await shareImageInvite(guest, guestQRUrl);
@@ -357,8 +351,7 @@ const EventDetails = () => {
                 return;
             }
 
-            const baseText = customInviteText ? customInviteText : `You're invited to ${event.title}!\n\nEvent Details:\n${event.venue?.name ? `Venue: ${event.venue.name}${event.venue.address ? `, ${event.venue.address}` : ''}\n` : event.location ? `Location: ${event.location}\n` : ''}${event.date ? `Date: ${new Date(event.date).toLocaleDateString()}\n` : ''}${event.time ? `Time: ${event.time}\n` : ''}`;
-            const inviteText = `${baseText}\n\n👇 Click for your Entry Ticket & RSVP:\n${guestQRUrl}\n\n📱 Download the HostEze app:\nPlay Store: https://play.google.com/store/apps/details?id=com.hosteze.app\nApp Store: https://apps.apple.com/app/hosteze`;
+            const inviteText = buildCleanWhatsAppInviteText(event, guestQRUrl, guest.name);
 
             try {
                 await Share.share({
@@ -479,17 +472,29 @@ const EventDetails = () => {
                         </p>
                     </div>
 
-                    <div className="tour-add-guest-actions" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center' }}>
-                        {FEATURES.AI_ASSISTANT && (
+                    <div className="tour-add-guest-actions" style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
                         <button
+                            type="button"
                             onClick={() => setShowAiInviteModal(true)}
                             className="btn btn-secondary"
-                            style={{ fontSize: '0.875rem', background: 'linear-gradient(135deg, rgba(99,102,241,0.1), rgba(168,85,247,0.1))', color: '#a855f7', borderColor: 'rgba(168,85,247,0.2)' }}
+                            style={{ fontSize: '0.875rem', background: 'linear-gradient(135deg, rgba(99,102,241,0.16), rgba(236,72,153,0.16))', color: '#c084fc', borderColor: 'rgba(168,85,247,0.35)', fontWeight: 700 }}
                         >
-                            <Wand2 size={16} /> AI Draft
+                            <Wand2 size={16} /> AI Invite Studio
                         </button>
-                        )}
                         <button
+                            type="button"
+                            onClick={async () => {
+                                await navigator.clipboard.writeText(getGroupInviteUrl(id));
+                                setCopiedGroupInvite(true);
+                                setTimeout(() => setCopiedGroupInvite(false), 2200);
+                            }}
+                            className="btn btn-secondary"
+                            style={{ fontSize: '0.875rem' }}
+                        >
+                            <Copy size={16} /> {copiedGroupInvite ? 'Link Copied!' : 'Group Link'}
+                        </button>
+                        <button
+                            type="button"
                             onClick={() => exportAllGuests(event)}
                             className="btn btn-secondary"
                             style={{ fontSize: '0.875rem' }}
@@ -497,6 +502,7 @@ const EventDetails = () => {
                             <Download size={16} /> Export
                         </button>
                         <button
+                            type="button"
                             onClick={() => setShowAddGuestModal(true)}
                             className="btn btn-primary"
                         >
@@ -672,7 +678,42 @@ const EventDetails = () => {
                                                 ✕ Declined
                                             </span>
                                         )}
+                                        {guest.rsvp_status === 'maybe' && !guest.attended && (
+                                            <span style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '0.25rem',
+                                                fontSize: '0.75rem',
+                                                fontWeight: '600',
+                                                color: '#b45309',
+                                                background: '#fef3c7',
+                                                padding: '0.25rem 0.5rem',
+                                                borderRadius: '0.375rem'
+                                            }}>
+                                                🤔 Maybe
+                                            </span>
+                                        )}
+                                        {guest.dietary_restrictions && (
+                                            <span style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.375rem', background: 'rgba(16, 185, 129, 0.14)', color: '#34d399', fontWeight: 600 }}>
+                                                🥗 {guest.dietary_restrictions}
+                                            </span>
+                                        )}
+                                        {guest.song_request && (
+                                            <span style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.375rem', background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', fontWeight: 600 }}>
+                                                🎵 {guest.song_request}
+                                            </span>
+                                        )}
+                                        {guest.bringing_item && (
+                                            <span style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.375rem', background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', fontWeight: 600 }}>
+                                                🍲 {guest.bringing_item}
+                                            </span>
+                                        )}
                                     </div>
+                                    {guest.guest_note && (
+                                        <div style={{ fontSize: '0.8rem', color: 'var(--text-tertiary)', marginTop: '0.3rem', fontStyle: 'italic' }}>
+                                            💬 &ldquo;{guest.guest_note}&rdquo;
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Action Buttons */}
@@ -1020,15 +1061,15 @@ const EventDetails = () => {
                 </div>
             )}
 
-            {/* AI Generate Invite Modal */}
+            {/* AI Invite Studio Modal */}
             <GenerateInviteModal
                 isOpen={showAiInviteModal}
                 onClose={() => setShowAiInviteModal(false)}
                 event={event}
-                onInviteGenerated={(text) => {
-                    setCustomInviteText(text);
-                    // notify the user their invite text is set
-                    alert('Custom invite text enabled! Click Share or WhatsApp on any guest to use it.');
+                onInviteGenerated={(designOrText) => {
+                    if (typeof designOrText === 'string') {
+                        setCustomInviteText(designOrText);
+                    }
                 }}
             />
         </div>

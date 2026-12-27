@@ -30,9 +30,10 @@ describe('Form Validation', () => {
     };
 
     it('should validate valid event form', () => {
+        const nextYear = new Date().getFullYear() + 1;
         const formData = {
             title: 'Birthday Party',
-            date: '2025-12-25',
+            date: `${nextYear}-12-25`,
             venue: 'My House',
             description: 'A fun party'
         };

@@ -1,16 +1,334 @@
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenAI } from '@google/genai';
+import { CURATED_THEMES, compressBackdropToWebp, generateProceduralArtBackdrop, getThemeConfig } from './inviteRenderer.js';
 
-// Initialize Gemini AI
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY || 'dummy_key_for_development');
-const DEFAULT_MODEL = 'gemini-flash-latest';
+const DEFAULT_MODEL = 'gemini-helium';
+const INVITE_TEXT_MODEL = 'gemini-3.1-flash-lite';
+const INVITE_IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
+
+function hasLiveGeminiKey() {
+  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+  return Boolean(key && key !== 'dummy_key_for_development' && !key.startsWith('test_'));
+}
+
+function getGenAIClient() {
+  const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || 'dummy_key_for_development';
+  return new GoogleGenAI({ apiKey });
+}
+
+function cleanJsonResponse(rawText) {
+  let text = String(rawText || '').trim();
+  if (text.startsWith('```json')) {
+    text = text.replace(/^```json\s*/i, '').replace(/\s*```$/, '');
+  } else if (text.startsWith('```')) {
+    text = text.replace(/^```\s*/, '').replace(/\s*```$/, '');
+  }
+  return text.trim();
+}
+
+async function generateTextWithGemini(prompt, { model = DEFAULT_MODEL, jsonSchema = null } = {}) {
+  const ai = getGenAIClient();
+  const request = {
+    model,
+    input: prompt,
+    store: false,
+  };
+  if (jsonSchema) {
+    request.response_format = {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: jsonSchema,
+    };
+  }
+  const interaction = await ai.interactions.create(request);
+  return interaction.output_text || '';
+}
+
+/**
+ * Pick an intelligent curated theme based on keywords when AI is offline or as a baseline.
+ */
+export function inferThemeFromText(text = '') {
+  const lower = String(text).toLowerCase();
+  if (/diwali|mehndi|sangeet|haldi|indian|bollywood|eid|puja|festive/.test(lower)) return 'royal-marigold';
+  if (/80s|retro|disco|funk|synth/.test(lower)) return 'retro-disco';
+  if (/beach|tropical|pool|luau|summer|sunset|palm|bbq/.test(lower)) return 'tropical-sunset';
+  if (/club|neon|rave|cocktail|afterparty|dj|rooftop|night/.test(lower)) return 'midnight-neon';
+  if (/gala|black tie|formal|awards|corporate|anniversary|luxury/.test(lower)) return 'golden-gala';
+  if (/wedding|garden|floral|engagement|bridal|botanical/.test(lower)) return 'enchanted-garden';
+  if (/baby|shower|pastel|sweet|tea|christening/.test(lower)) return 'pastel-cloud';
+  if (/ocean|yacht|boat|coastal|cruise|surf/.test(lower)) return 'ocean-breeze';
+  if (/dinner|wine|supper|cozy|thanksgiving|christmas|feast/.test(lower)) return 'cozy-candlelight';
+  if (/game|arcade|lan|tech|hackathon|cyber/.test(lower)) return 'cyber-arcade';
+  if (/minimal|modern|gallery|brunch|coffee/.test(lower)) return 'editorial-minimal';
+  if (/kid|birthday|bday|safari|fiesta|party/.test(lower)) return 'safari-fiesta';
+  return 'midnight-neon';
+}
+
+function buildFallbackInviteDesign(eventData, { tone = 'Casual', theme = '', themeId = '' } = {}) {
+  const chosenThemeId =
+    (themeId && CURATED_THEMES[themeId] ? themeId : null) ||
+    inferThemeFromText(`${eventData.title || ''} ${eventData.description || ''} ${theme} ${tone}`);
+  const preset = getThemeConfig(chosenThemeId);
+
+  const formattedDate = eventData.date
+    ? new Date(eventData.date).toLocaleDateString('en-US', {
+        weekday: 'long',
+        month: 'long',
+        day: 'numeric',
+      })
+    : 'Date TBA';
+  const venueLabel = eventData.venue?.name || eventData.location || 'Location inside';
+
+  const supertitle =
+    tone === 'Formal'
+      ? 'TOGETHER WITH GREAT JOY'
+      : tone === 'Fun'
+        ? "LET'S CELEBRATE!"
+        : tone === 'Humorous'
+          ? 'CLEAR YOUR SCHEDULE'
+          : "YOU'RE INVITED";
+
+  const truncateWordBoundary = (str, max = 42) => {
+    const clean = String(str || '').trim();
+    if (clean.length <= max) return clean;
+    const cut = clean.slice(0, max - 1);
+    const lastSpace = cut.lastIndexOf(' ');
+    return `${(lastSpace > 16 ? cut.slice(0, lastSpace) : cut).trim()}…`;
+  };
+
+  const vibeTag = theme ? truncateWordBoundary(theme, 42) : `${preset.name} Experience`;
+  const dressCode =
+    tone === 'Formal'
+      ? 'Cocktail / Evening Attire'
+      : theme
+        ? truncateWordBoundary(`${theme} Vibe`, 38)
+        : 'Come Ready to Celebrate';
+
+  const message =
+    tone === 'Formal'
+      ? `We would be honored by your presence at ${eventData.title || 'our celebration'} on ${formattedDate}. Join us at ${venueLabel} for a memorable evening.`
+      : `Join us for ${eventData.title || 'an unforgettable celebration'} on ${formattedDate} at ${venueLabel}! Tap below to RSVP in seconds and grab your entry pass.`;
+
+  const whatsappBlurb = `${preset.emojis[0]} You're invited to *${eventData.title || 'our event'}*! (${formattedDate})${theme ? ` • Vibe: ${theme}` : ''}\nTap below to RSVP in 10 seconds & get your QR pass:`;
+
+  return {
+    themeId: preset.id,
+    tone,
+    themePrompt: theme || '',
+    supertitle,
+    headline: eventData.title || 'Special Gathering',
+    message,
+    dressCode,
+    vibeTag,
+    floatingEmojis: preset.emojis,
+    interactiveWidget: /dinner|bbq|potluck|picnic|family/i.test(`${eventData.title} ${theme}`) ? 'potluck' : 'song',
+    colors: {
+      accent: preset.accent,
+      secondaryAccent: preset.secondaryAccent,
+      primaryText: preset.primaryText,
+    },
+    whatsappBlurb,
+  };
+}
+
+/**
+ * Ultra-low-cost (~$0.001) AI Invite Design generator powered by gemini-3.1-flash-lite.
+ * Produces structured copy, theme preset selection, dress code, floating emojis, and WhatsApp blurb.
+ */
+export async function generateSmartInviteDesign(eventData, options = {}) {
+  const { tone = 'Casual', theme = '', prompt = '', themeId = '' } = options;
+  const combinedVibe = [theme, prompt].filter(Boolean).join(' — ');
+
+  if (!hasLiveGeminiKey()) {
+    return buildFallbackInviteDesign(eventData, { tone, theme: combinedVibe, themeId });
+  }
+
+  const themeIds = Object.keys(CURATED_THEMES);
+  const schema = {
+    type: 'object',
+    properties: {
+      themeId: {
+        type: 'string',
+        enum: themeIds,
+        description: 'Best visual theme preset ID matching the event vibe.',
+      },
+      supertitle: {
+        type: 'string',
+        description: 'Short uppercase kicker above the event title (max 32 chars).',
+      },
+      headline: {
+        type: 'string',
+        description: 'Punchy display headline for the poster card (max 46 chars).',
+      },
+      message: {
+        type: 'string',
+        description: 'Warm, engaging 2-3 sentence invitation note tailored to the tone and culture.',
+      },
+      dressCode: {
+        type: 'string',
+        description: 'Suggested dress code or attire hint (max 36 chars).',
+      },
+      vibeTag: {
+        type: 'string',
+        description: 'Short catchy vibe pill, e.g. "Rooftop Beats & Sunset Spritz" (max 40 chars).',
+      },
+      floatingEmojis: {
+        type: 'array',
+        items: { type: 'string' },
+        description: '3 to 4 single emojis matching the celebration mood.',
+      },
+      interactiveWidget: {
+        type: 'string',
+        enum: ['song', 'potluck', 'both'],
+        description: 'Best interactive guest prompt for this event.',
+      },
+      whatsappBlurb: {
+        type: 'string',
+        description: '2-line punchy WhatsApp message intro inviting friends to tap the link below (no URLs inside).',
+      },
+    },
+    required: [
+      'themeId',
+      'supertitle',
+      'headline',
+      'message',
+      'dressCode',
+      'vibeTag',
+      'floatingEmojis',
+      'interactiveWidget',
+      'whatsappBlurb',
+    ],
+  };
+
+  try {
+    const userPrompt = `You are a world-class event creative director and copywriter (think Partiful & Apple Invites).
+Design an irresistible digital event invitation for:
+- Title: ${eventData.title || 'Special Event'}
+- Description: ${eventData.description || 'Not provided'}
+- Date: ${eventData.date || 'TBD'}
+- Time: ${eventData.time || 'TBD'}
+- Venue: ${eventData.venue?.name || eventData.location || 'TBD'}
+- Requested Tone: ${tone}
+- Host Vibe / Custom Instructions: ${combinedVibe || 'Make it celebratory and memorable'}
+${themeId && CURATED_THEMES[themeId] ? `- Locked Theme Preset: ${themeId} (MUST use this themeId)` : ''}
+
+Available theme presets:
+${themeIds.map((id) => `- ${id}: ${CURATED_THEMES[id].name} (${CURATED_THEMES[id].category})`).join('\n')}
+
+Make the copy punchy, culturally resonant, warm, and genuinely exciting for guests.`;
+
+    const outputText = await generateTextWithGemini(userPrompt, {
+      model: INVITE_TEXT_MODEL,
+      jsonSchema: schema,
+    });
+    const parsed = JSON.parse(cleanJsonResponse(outputText));
+    const resolvedThemeId =
+      themeId && CURATED_THEMES[themeId]
+        ? themeId
+        : CURATED_THEMES[parsed.themeId]
+          ? parsed.themeId
+          : inferThemeFromText(combinedVibe || eventData.title);
+    const preset = getThemeConfig(resolvedThemeId);
+
+    return {
+      themeId: resolvedThemeId,
+      tone,
+      themePrompt: combinedVibe,
+      supertitle: String(parsed.supertitle || "YOU'RE INVITED").slice(0, 44),
+      headline: String(parsed.headline || eventData.title || 'Special Event').slice(0, 60),
+      message: String(parsed.message || '').slice(0, 420),
+      dressCode: String(parsed.dressCode || '').slice(0, 48),
+      vibeTag: String(parsed.vibeTag || preset.name).slice(0, 48),
+      floatingEmojis:
+        Array.isArray(parsed.floatingEmojis) && parsed.floatingEmojis.length > 0
+          ? parsed.floatingEmojis.slice(0, 4)
+          : preset.emojis,
+      interactiveWidget: ['song', 'potluck', 'both'].includes(parsed.interactiveWidget)
+        ? parsed.interactiveWidget
+        : 'song',
+      colors: {
+        accent: preset.accent,
+        secondaryAccent: preset.secondaryAccent,
+        primaryText: preset.primaryText,
+      },
+      whatsappBlurb: String(parsed.whatsappBlurb || '').slice(0, 280),
+    };
+  } catch (error) {
+    console.warn('[Gemini] Smart invite design fallback triggered:', error.message);
+    return buildFallbackInviteDesign(eventData, { tone, theme: combinedVibe, themeId });
+  }
+}
+
+/**
+ * Generates a bespoke 1K text-free invitation artwork backdrop using gemini-3.1-flash-lite-image
+ * (~$0.0336 per event), then compresses to ~70KB WebP via sharp.
+ * Falls back to procedural sharp SVG art only if GEMINI_API_KEY is missing in dev/CI.
+ */
+export async function generateCustomInviteBackdrop(eventData, options = {}) {
+  const { tone = 'Casual', theme = '', prompt = '', themeId = '' } = options;
+  const resolvedThemeId =
+    (themeId && CURATED_THEMES[themeId] ? themeId : null) ||
+    inferThemeFromText(`${eventData.title || ''} ${theme} ${prompt}`);
+  const preset = getThemeConfig(resolvedThemeId);
+
+  if (!hasLiveGeminiKey()) {
+    const backdropUrl = await generateProceduralArtBackdrop(resolvedThemeId);
+    return { backdropUrl, themeId: resolvedThemeId, provider: 'procedural' };
+  }
+
+  const artDirection = [theme, prompt, preset.name].filter(Boolean).join(', ');
+  const imagePrompt = `Create a stunning luxury digital event invitation background artwork for "${eventData.title || 'Celebration'}".
+Art Direction & Vibe: ${artDirection} (${tone} mood).
+Composition rules:
+- Rich decorative framing, lighting, florals, architecture, or atmospheric textures around the borders and corners.
+- Keep the central area atmospheric and softly uncluttered so white typography overlaid later will be effortless to read.
+- STRICT RULE: DO NOT include any text, letters, words, numbers, dates, signage, or watermarks anywhere in the artwork. Pure visual illustration / photography only.`;
+
+  try {
+    const ai = getGenAIClient();
+    const interaction = await ai.interactions.create({
+      model: INVITE_IMAGE_MODEL,
+      input: imagePrompt,
+      store: false,
+      response_modalities: ['image'],
+      response_format: {
+        type: 'image',
+        aspect_ratio: '3:4',
+        image_size: '1K',
+      },
+    });
+
+    let base64Image = interaction.output_image?.data || null;
+    if (!base64Image && Array.isArray(interaction.steps)) {
+      for (const step of interaction.steps) {
+        if (step.type === 'model_output' && Array.isArray(step.content)) {
+          const imgPart = step.content.find((c) => c.type === 'image' && c.data);
+          if (imgPart) {
+            base64Image = imgPart.data;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!base64Image) {
+      throw new Error('No image data returned from Gemini image model');
+    }
+
+    const rawBuffer = Buffer.from(base64Image, 'base64');
+    const backdropUrl = await compressBackdropToWebp(rawBuffer);
+    return { backdropUrl, themeId: resolvedThemeId, provider: INVITE_IMAGE_MODEL };
+  } catch (error) {
+    console.warn('[Gemini] Custom backdrop generation fell back to procedural vector art:', error.message);
+    const backdropUrl = await generateProceduralArtBackdrop(resolvedThemeId);
+    return { backdropUrl, themeId: resolvedThemeId, provider: 'procedural-fallback' };
+  }
+}
 
 /**
  * Get AI-powered budget suggestions for an event
  */
 export async function getBudgetSuggestions(eventData) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
     const prompt = `You are an expert event planner with 20 years of experience. Generate a detailed budget recommendation.
 
 Event Details:
@@ -20,21 +338,9 @@ Event Details:
 - Current Budget: $${eventData.budget || 5000}
 - Date: ${eventData.date || 'Not specified'}
 
-Provide a comprehensive budget breakdown including:
-1. Recommended total budget range (min and max) in the local currency of the country (${eventData.country || 'US'})
-2. Category-wise breakdown (Venue, Catering, Decorations, Entertainment, Photography, Transportation, Gifts, Misc)
-3. Percentage allocation for each category
-4. Clear reasoning for each recommendation considering local market rates
-5. Market comparison (is this above/below average for this country?)
-6. Three specific cost-saving tips for this event
-
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
-  "recommendedBudget": {
-    "min": 8000,
-    "max": 12000,
-    "reasoning": "Based on similar events..."
-  },
+  "recommendedBudget": { "min": 8000, "max": 12000, "reasoning": "Based on similar events..." },
   "categories": [
     {
       "name": "Venue",
@@ -45,31 +351,12 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
       "tip": "Book 6 months in advance for best rates"
     }
   ],
-  "savingsTips": [
-    "Switch to buffet style and save $400",
-    "Use seasonal flowers to save $200",
-    "Book photographer for 6 hours instead of 8 to save $300"
-  ],
-  "insights": [
-    "Your budget is well-balanced for this event type",
-    "Consider allocating more to catering for better guest experience"
-  ]
+  "savingsTips": ["Switch to buffet style and save $400"],
+  "insights": ["Your budget is well-balanced for this event type"]
 }`;
 
-    const result = await model.generateContent(prompt);
-    const response = result.response;
-    const text = response.text();
-
-    // Extract JSON from response (handle markdown code blocks)
-    let jsonText = text.trim();
-    if (jsonText.startsWith('```json')) {
-      jsonText = jsonText.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (jsonText.startsWith('```')) {
-      jsonText = jsonText.replace(/```\n?/g, '');
-    }
-
-    const suggestions = JSON.parse(jsonText);
-    return suggestions;
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini API error:', error);
     throw new Error('Failed to generate budget suggestions');
@@ -81,23 +368,18 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
  */
 export async function getMenuSuggestions(eventData, extraInstructions = '') {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
     const countryMap = {
-      'US': 'United States',
-      'IN': 'India',
-      'GB': 'United Kingdom',
-      'AE': 'United Arab Emirates',
-      'AU': 'Australia',
-      'CA': 'Canada'
+      US: 'United States',
+      IN: 'India',
+      GB: 'United Kingdom',
+      AE: 'United Arab Emirates',
+      AU: 'Australia',
+      CA: 'Canada',
     };
     const countryCode = eventData.country || 'US';
     const countryName = countryMap[countryCode] || countryCode;
 
-    console.log(`[Gemini] Generating menu for ${countryName} (${countryCode})`);
-
     const prompt = `You are an expert caterer and menu planner specializing in authentic ${countryName} cuisine and others.
-    
 Event Details:
 - Title: ${eventData.title || 'Event'}
 - Theme/Description: ${eventData.description || 'Not specified'}
@@ -107,57 +389,23 @@ Event Details:
 - Dietary Restrictions: ${eventData.dietary || 'None specified'}
 - Catering Budget: ${eventData.cateringBudget}
 - Location: ${eventData.location || countryName} (${countryCode})
-
-CRITICAL INSTRUCTIONS:
-1. The menu MUST be authentic to ${countryName} if no specific cuisine is requested.
-2. If the country is India (IN), use Indian Rupee (₹) for ALL costs.
-3. If the country is US, use US Dollar ($).
-4. SUGGESTIONS MUST BE LOCALLY SOURCED AND CULTURALLY APPROPRIATE for ${countryName}.
-5. Do NOT suggest generic western food for an Indian wedding unless explicitly asked.
-${extraInstructions ? `\nSPECIAL USER INSTRUCTIONS (PRIORITIZE THESE):\n${extraInstructions}\n` : ''}
-Create a complete menu with:
-1. Appetizers (3-4 items, costs in local currency)
-2. Main courses (3-4 items, costs in local currency)
-3. Desserts (2-3 items, costs in local currency)
-4. Beverages
-5. Cost per person calculation
-6. Dietary accommodation suggestions
+${extraInstructions ? `\nSPECIAL USER INSTRUCTIONS:\n${extraInstructions}\n` : ''}
 
 IMPORTANT: Respond ONLY with valid JSON in this detailed format:
 {
   "menu": {
-    "appetizers": [
-      {"name": "Specific Dish Name", "quantity": "amount", "cost": 0, "description": "Description"}
-    ],
+    "appetizers": [{"name": "Specific Dish Name", "quantity": "amount", "cost": 0, "description": "Description"}],
     "mains": [],
     "desserts": [],
     "beverages": []
   },
-  "costBreakdown": {
-    "appetizers": 0,
-    "mains": 0,
-    "desserts": 0,
-    "beverages": 0,
-    "total": 0,
-    "costPerPerson": 0
-  },
+  "costBreakdown": { "appetizers": 0, "mains": 0, "desserts": 0, "beverages": 0, "total": 0, "costPerPerson": 0 },
   "dietaryAccommodations": [],
   "tips": []
 }`;
 
-    console.log('[Gemini] Menu Prompt:', prompt);
-
-    const result = await model.generateContent(prompt);
-    const text = result.response.text().trim();
-
-    let jsonText = text;
-    if (jsonText.startsWith('```json')) {
-      jsonText = jsonText.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (jsonText.startsWith('```')) {
-      jsonText = jsonText.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(jsonText);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini API error:', error);
     throw new Error('Failed to generate menu suggestions');
@@ -169,23 +417,18 @@ IMPORTANT: Respond ONLY with valid JSON in this detailed format:
  */
 export async function getDecorIdeas(eventData) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
     const countryMap = {
-      'US': 'United States',
-      'IN': 'India',
-      'GB': 'United Kingdom',
-      'AE': 'United Arab Emirates',
-      'AU': 'Australia',
-      'CA': 'Canada'
+      US: 'United States',
+      IN: 'India',
+      GB: 'United Kingdom',
+      AE: 'United Arab Emirates',
+      AU: 'Australia',
+      CA: 'Canada',
     };
     const countryCode = eventData.country || 'US';
     const countryName = countryMap[countryCode] || countryCode;
 
-    console.log(`[Gemini] Generating decor for ${countryName} (${countryCode})`);
-
-    const prompt = `You are an expert event decorator specializing in weddings and events in ${countryName}.
-    
+    const prompt = `You are an expert event decorator specializing in events in ${countryName}.
 Event Details:
 - Type: ${eventData.eventType || 'General Event'}
 - Venue Type: ${eventData.venueType || 'Indoor'}
@@ -194,50 +437,19 @@ Event Details:
 - Style: ${eventData.style || 'Traditional'}
 - Location: ${countryName} (${countryCode})
 
-CRITICAL INSTRUCTIONS:
-1. SUGGESTIONS MUST BE CULTURALLY SPECIFIC to ${countryName}.
-2. For India: Suggest Marigold flowers, Rangoli, Diyas, Mandap styles if relevant.
-3. Use the LOCAL CURRENCY for ${countryName} (e.g. ₹ for India) for ALL prices.
-4. Do not provide generic western decor unless the style specifically says 'Western'.
-
-Provide:
-1. Theme recommendation suitable for the location/season in ${countryName}
-2. Color palette (3-5 colors)
-3. Specific decor items with costs in local currency
-4. DIY tips to save money
-5. Shopping list
-
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
   "theme": "Theme Name",
   "description": "Description",
   "colorPalette": ["Color 1", "Color 2"],
-  "decorItems": [
-    {
-      "category": "Category",
-      "items": "Item details",
-      "cost": 0,
-      "diyTip": "Tip"
-    }
-  ],
+  "decorItems": [{ "category": "Category", "items": "Item details", "cost": 0, "diyTip": "Tip" }],
   "totalCost": 0,
   "savingsTips": [],
   "shoppingList": []
 }`;
 
-    console.log('[Gemini] Decor Prompt:', prompt);
-
-    const result = await model.generateContent(prompt);
-    const text = result.response.text().trim();
-
-    let jsonText = text;
-    if (jsonText.startsWith('```json')) {
-      jsonText = jsonText.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (jsonText.startsWith('```')) {
-      jsonText = jsonText.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(jsonText);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini API error:', error);
     throw new Error('Failed to generate decor ideas');
@@ -249,67 +461,24 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
  */
 export async function getCostOptimization(eventData) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert budget analyst for events. Analyze the current spending and provide optimization suggestions.
-
+    const prompt = `You are an expert budget analyst for events. Analyze spending and provide optimization suggestions.
 Event Details:
 - Total Budget: $${eventData.totalBudget || 10000}
 - Current Spending: $${eventData.currentSpending || 7500}
 - Days Until Event: ${eventData.daysUntil || 60}
-
-Current Expenses by Category:
+Current Expenses:
 ${JSON.stringify(eventData.expenses || [], null, 2)}
-
-Analyze and provide:
-1. Projected final cost based on current spending rate
-2. Specific cost-saving opportunities
-3. Budget reallocation suggestions
-4. Priority recommendations
 
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
-  "analysis": {
-    "currentSpending": 7500,
-    "projectedFinal": 9200,
-    "percentageUsed": 75,
-    "daysRemaining": 60,
-    "status": "on-track",
-    "alert": "You're 75% through budget with 60 days remaining"
-  },
-  "savingsOpportunities": [
-    {
-      "category": "Catering",
-      "suggestion": "Switch from plated dinner to buffet style",
-      "savings": 450,
-      "impact": "Low - guests prefer buffet for casual events"
-    }
-  ],
-  "reallocations": [
-    {
-      "from": "Decorations",
-      "to": "Entertainment",
-      "amount": 500,
-      "reasoning": "Entertainment has higher guest satisfaction impact"
-    }
-  ],
-  "recommendations": [
-    "Book remaining vendors within 2 weeks to lock in current rates",
-    "Consider reducing guest count by 10 to save $250"
-  ]
+  "analysis": { "currentSpending": 7500, "projectedFinal": 9200, "percentageUsed": 75, "daysRemaining": 60, "status": "on-track", "alert": "Summary" },
+  "savingsOpportunities": [{ "category": "Catering", "suggestion": "Suggestion", "savings": 450, "impact": "Low" }],
+  "reallocations": [{ "from": "Decorations", "to": "Entertainment", "amount": 500, "reasoning": "Reason" }],
+  "recommendations": ["Book remaining vendors"]
 }`;
 
-    const result = await model.generateContent(prompt);
-    const text = result.response.text().trim();
-
-    let jsonText = text;
-    if (jsonText.startsWith('```json')) {
-      jsonText = jsonText.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (jsonText.startsWith('```')) {
-      jsonText = jsonText.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(jsonText);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini Optimization Error:', error);
     throw new Error('Failed to generate cost optimization suggestions');
@@ -317,54 +486,25 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
 }
 
 /**
- * Generate a predictive Smart Schedule 
+ * Generate a predictive Smart Schedule
  */
 export async function generateSchedule(eventData, userPrompt) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert event coordinator. The user wants to auto-generate a schedule or itinerary for their event based on this request: "${userPrompt}"
-
-Event Details: 
+    const prompt = `You are an expert event coordinator. Auto-generate a schedule based on: "${userPrompt}"
+Event Details:
 - Title: ${eventData.title || 'Event'}
 - Type: ${eventData.eventType || 'General'}
 - Date: ${eventData.date || 'Not set'}
 
-Generate a realistic, logical sequence of schedule items for this event. 
-Include realistic start and end times in 24-hour 'HH:mm' format.
-If the user specifies a start time in their prompt, base the sequence off of that. Otherwise, pick a standard starting time for this type of event.
-
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
   "scheduleItems": [
-    {
-      "title": "Guest Arrival & Welcome Drinks",
-      "description": "Guests arrive and mingle. Serve signature cocktails.",
-      "start_time": "14:00",
-      "end_time": "14:30",
-      "location": "Main Foyer"
-    },
-    {
-      "title": "Opening Speech",
-      "description": "Host welcomes everyone.",
-      "start_time": "14:30",
-      "end_time": "14:45",
-      "location": "Grand Hall"
-    }
+    { "title": "Guest Arrival", "description": "Welcome drinks.", "start_time": "14:00", "end_time": "14:30", "location": "Main Foyer" }
   ]
 }`;
 
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    // Clean up markdown formatting if present
-    if (text.startsWith('```json')) {
-      text = text.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (text.startsWith('```')) {
-      text = text.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(text);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini Schedule Error:', error);
     throw new Error('Failed to generate schedule');
@@ -376,25 +516,16 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
  */
 export async function checkProactiveGreeting(userEvents) {
   try {
-    if (!userEvents || userEvents.length === 0) return null;
+    if (!userEvents || userEvents.length === 0 || !hasLiveGeminiKey()) return null;
 
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-    const prompt = `You are a proactive event planning assistant. Review the user's upcoming events. 
-If an event is happening soon (within 7 days) and there is a potential issue (e.g., low RSVP rate, missing venue), generate a short, friendly, and helpful proactive greeting. 
-Example: "Hi! Your birthday party is in 4 days, but 12 guests haven't RSVP'd yet. Would you like me to send them a reminder?"
-If there are no urgent issues or the events are far in the future, return exactly the word "NULL".
-Do not return "NULL" in quotes, just the letters NULL. Keep greetings under 2 sentences.
-
-User's upcoming events data:
+    const prompt = `You are a proactive event planning assistant. Review the user's upcoming events.
+If an event is within 7 days and has an issue (e.g. low RSVP rate, missing venue), generate a short 1-2 sentence greeting.
+Otherwise return NULL.
+Events:
 ${JSON.stringify(userEvents, null, 2)}`;
 
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    if (text === "NULL" || text === '"NULL"' || text === 'null') {
-      return null;
-    }
-
+    const text = (await generateTextWithGemini(prompt, { model: INVITE_TEXT_MODEL })).trim();
+    if (!text || text === 'NULL' || text === '"NULL"' || text === 'null') return null;
     return text;
   } catch (error) {
     console.error('Gemini Proactive Greeting Error:', error);
@@ -403,54 +534,25 @@ ${JSON.stringify(userEvents, null, 2)}`;
 }
 
 /**
- * Generate a smart Gift Registry 
+ * Generate a smart Gift Registry
  */
 export async function generateGiftRegistry(eventData, userPrompt) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert gift concierge. The user wants to auto-generate a curated list of gift ideas for their event based on this request: "${userPrompt}"
-
-Event Details: 
+    const prompt = `You are an expert gift concierge. Generate gift ideas based on: "${userPrompt}"
+Event Details:
 - Title: ${eventData.title || 'Event'}
 - Type: ${eventData.eventType || 'General'}
 - Date: ${eventData.date || 'Not set'}
 
-Generate a realistic, thoughtful, and highly-rated list of gift ideas appropriate for this event type and request.
-
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
   "gifts": [
-    {
-      "name": "Vitamix Blender",
-      "description": "High-performance blender perfect for smoothies and soups.",
-      "estimated_price": 350.00,
-      "priority": "High",
-      "category": "Kitchen",
-      "url": "https://www.amazon.com/s?k=vitamix+blender"
-    },
-    {
-      "name": "Luxury Bath Towel Set",
-      "description": "Plush, 100% Egyptian cotton bath towels.",
-      "estimated_price": 85.00,
-      "priority": "Medium",
-      "category": "Home Decor",
-      "url": "https://www.amazon.com/s?k=luxury+bath+towel+set"
-    }
+    { "name": "Vitamix Blender", "description": "High-performance blender.", "estimated_price": 350.0, "priority": "High", "category": "Kitchen", "url": "https://www.amazon.com/s?k=vitamix+blender" }
   ]
 }`;
 
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    // Clean up markdown formatting if present
-    if (text.startsWith('```json')) {
-      text = text.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (text.startsWith('```')) {
-      text = text.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(text);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini Gift Registry Error:', error);
     throw new Error('Failed to generate gift registry');
@@ -462,51 +564,24 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
  */
 export async function generateTaskBreakdown(eventData, userPrompt) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert event planner. The user wants to auto-populate a task checklist for their event based on this request: "${userPrompt}"
-
-Event Details: 
+    const prompt = `You are an expert event planner. Generate a task checklist based on: "${userPrompt}"
+Event Details:
 - Title: ${eventData.title || 'Event'}
 - Theme/Description: ${eventData.description || 'Not specified'}
 - Type: ${eventData.eventType || 'General'}
 - Location: ${eventData.location || 'Not specified'}
 - Date: ${eventData.date || 'Not set'}
-${userPrompt ? `\nSPECIAL USER INSTRUCTIONS:\n${userPrompt}\n` : ''}
 
-Generate a logical timeline of tasks. If the event date is provided, try to assign realistic relative deadlines (format YYYY-MM-DD) leading up to the event date. Categories must strictly be one of: 'planning', 'booking', 'day-of', 'post-event'. Priorities must strictly be 'high', 'medium', or 'low'.
-
+Categories must be one of: 'planning', 'booking', 'day-of', 'post-event'. Priorities: 'high', 'medium', 'low'.
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
   "tasks": [
-    {
-      "title": "Finalize Guest List",
-      "category": "planning",
-      "priority": "high",
-      "deadline": "2024-05-01",
-      "status": "not-started"
-    },
-    {
-      "title": "Book Catering",
-      "category": "booking",
-      "priority": "high",
-      "deadline": "2024-05-15",
-      "status": "not-started"
-    }
+    { "title": "Finalize Guest List", "category": "planning", "priority": "high", "deadline": "2026-05-01", "status": "not-started" }
   ]
 }`;
 
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    // Clean up markdown formatting if present
-    if (text.startsWith('```json')) {
-      text = text.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (text.startsWith('```')) {
-      text = text.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(text);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini Task Breakdown Error:', error);
     throw new Error('Failed to generate task breakdown');
@@ -518,40 +593,22 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
  */
 export async function analyzeQuote(quoteText, eventData) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert event planner and negotiator. The user has pasted text from a vendor quote or contract for their event.
-
-Event Details: 
-- Title: ${eventData.title || 'Event'}
-- Type: ${eventData.eventType || 'General'}
-- Date: ${eventData.date || 'Not set'}
-
-Analyze the quote text:
+    const prompt = `You are an expert event planner and negotiator. Analyze this vendor quote:
 "${quoteText}"
-
-Extract and deduce the following information. Be highly analytical, looking for standard industry gotchas (e.g., service fees, overtime, travel costs, minimums).
+Event: ${eventData.title || 'Event'} (${eventData.eventType || 'General'})
 
 IMPORTANT: Respond ONLY with valid JSON in this exact format:
 {
   "vendor_name": "Name of Vendor",
   "category": "other",
-  "total_cost": 1500.00,
-  "included_items": ["Item 1", "Item 2"],
-  "hidden_fees": ["18% gratuity not included", "Travel fee"],
+  "total_cost": 1500.0,
+  "included_items": ["Item 1"],
+  "hidden_fees": ["18% gratuity not included"],
   "negotiation_tactics": ["Ask for a weekday discount"]
 }`;
 
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    if (text.startsWith('\`\`\`json')) {
-      text = text.replace(/\`\`\`json\n?/g, '').replace(/\`\`\`\n?/g, '');
-    } else if (text.startsWith('\`\`\`')) {
-      text = text.replace(/\`\`\`\n?/g, '');
-    }
-
-    return JSON.parse(text);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini Quote Analysis Error:', error);
     throw new Error('Failed to analyze quote');
@@ -563,56 +620,22 @@ IMPORTANT: Respond ONLY with valid JSON in this exact format:
  */
 export async function analyzeReceipt(imagePart, mimeType = 'image/jpeg') {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
+    const ai = getGenAIClient();
     const prompt = `You are an expert expense tracker. Analyze this image.
-    
-    1. First, determine if this is a receipt, invoice, or bill.
-    2. If it is NOT a receipt/bill, return valid JSON with {"isReceipt": false}.
-    3. If it IS a receipt, extract:
-       - Total Amount (number)
-       - Currency Code (e.g., USD, INR, EUR) based on symbols or text
-       - Date (YYYY-MM-DD format). If multiple, use the transaction date.
-       - Merchant Name (for Description)
-       - Category (choose one: 'food', 'transport', 'accommodation', 'activities', 'entertainment', 'other')
-       - Tax Amount (number)
-       - Tip/Gratuity Amount (number)
-       - Line Items list. Extract every single item purchased and its specific price. Do NOT group them unless they are identical.
-    
-    IMPORTANT: Respond ONLY with valid JSON in this format:
-    {
-      "isReceipt": true,
-      "amount": 0.00,
-      "currency": "USD",
-      "date": "2024-01-01",
-      "merchant": "Store Name",
-      "category": "food",
-      "tax": 0.00,
-      "tip": 0.00,
-      "lineItems": [
-         { "name": "Burger", "price": 12.50 },
-         { "name": "Fries", "price": 4.00 }
-      ]
-    }`;
+1. Determine if this is a receipt, invoice, or bill. If NOT, return {"isReceipt": false}.
+2. If it IS a receipt, extract amount, currency, date (YYYY-MM-DD), merchant, category ('food', 'transport', 'accommodation', 'activities', 'entertainment', 'other'), tax, tip, and lineItems.
+IMPORTANT: Respond ONLY with valid JSON.`;
 
-    const image = {
-      inlineData: {
-        data: imagePart,
-        mimeType: mimeType
-      }
-    };
+    const interaction = await ai.interactions.create({
+      model: DEFAULT_MODEL,
+      store: false,
+      input: [
+        { type: 'text', text: prompt },
+        { type: 'image', data: imagePart, mime_type: mimeType },
+      ],
+    });
 
-    const result = await model.generateContent([prompt, image]);
-    const text = result.response.text().trim();
-
-    let jsonText = text;
-    if (jsonText.startsWith('```json')) {
-      jsonText = jsonText.replace(/```json\n?/g, '').replace(/```\n?/g, '');
-    } else if (jsonText.startsWith('```')) {
-      jsonText = jsonText.replace(/```\n?/g, '');
-    }
-
-    return JSON.parse(jsonText);
+    return JSON.parse(cleanJsonResponse(interaction.output_text));
   } catch (error) {
     console.error('Gemini Receipt Analysis Error:', error);
     throw new Error('Failed to analyze receipt');
@@ -620,200 +643,66 @@ export async function analyzeReceipt(imagePart, mimeType = 'image/jpeg') {
 }
 
 /**
- * Generate a custom invitation message based on event details
+ * Legacy text invitation generator (now backed by generateSmartInviteDesign for backward compatibility)
  */
 export async function generateInvitation(eventData, tone = 'Standard', theme = 'None') {
-  try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert event copywriter. Write an engaging, beautiful invitation message for an upcoming event.
-    
-    Event Details:
-    - Title: ${eventData.title || 'Special Event'}
-    - Description: ${eventData.description || ''}
-    - Type: ${eventData.eventType || 'General'}
-    - Date: ${eventData.date || 'TBD'}
-    - Time: ${eventData.time || 'TBD'}
-    - LocationName: ${eventData.venue?.name || 'TBD'}
-    - LocationAddress: ${eventData.venue?.address || ''}
-
-    Style Requirements:
-    - Tone: ${tone} (e.g., Formal, Casual, Fun, Humorous, Elegant)
-    - Theme/Vibe: ${theme}
-    
-    CRITICAL INSTRUCTIONS:
-    1. Write ONLY the invitation text message. Do NOT include markdown blocks, JSON, or meta-commentary.
-    2. The message should be formatted beautifully with appropriate line breaks and spacing.
-    3. Include emojis if the tone is 'Casual', 'Fun', or 'Humorous'. Avoid or minimize them if 'Formal'.
-    4. Provide clear details of When and Where in the text.
-    5. Be persuasive and warm to encourage people to RSVP.
-    `;
-
-    const result = await model.generateContent(prompt);
-    console.log('Gemini Invitation API Response Status:', result.response?.promptFeedback || 'No feedback');
-    const text = result.response.text().trim();
-
-    return text;
-  } catch (error) {
-    console.error('Gemini Invitation Generation Error DETAILS:', {
-      message: error.message,
-      name: error.name,
-      status: error.status,
-      statusText: error.statusText,
-      errorDetails: error.errorDetails,
-      stack: error.stack
-    });
-    throw new Error('Failed to generate invitation');
-  }
+  const cleanTheme = theme === 'None' ? '' : theme;
+  const design = await generateSmartInviteDesign(eventData, { tone, theme: cleanTheme });
+  return `${design.supertitle}\n✨ ${design.headline} ✨\n\n${design.message}\n\n${design.dressCode ? `👗 Vibe / Attire: ${design.dressCode}` : ''}`.trim();
 }
 
 /**
- * Generate structural data (JSON) to build a visual Image Invitation (SVG/PNG)
+ * Legacy image invitation data generator (kept for backward compatibility)
  */
 export async function generateImageInvitationData(eventData, tone = 'Standard', theme = 'None') {
-  try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert graphic designer and event copywriter. 
-    We need to perfectly design a digital invitation card for an event.
-    
-    Event Details:
-    - Title: ${eventData.title || 'Special Event'}
-    - Description: ${eventData.description || ''}
-    - Type: ${eventData.eventType || 'General'}
-    - Date: ${eventData.date || 'TBD'}
-    - Time: ${eventData.time || 'TBD'}
-    - LocationName: ${eventData.venue?.name || 'TBD'}
-    - LocationAddress: ${eventData.venue?.address || ''}
-
-    Style Requirements:
-    - Tone: ${tone} (e.g., Formal, Casual, Fun, Humorous, Elegant)
-    - Theme/Vibe: ${theme}
-
-    Generate the textual and visual parameters to build this card.
-    Use web-safe CSS fonts (e.g., 'Georgia, serif', 'Arial, sans-serif', 'Impact, sans-serif').
-    Pick a cohesive, beautiful hex color palette (background, primary text, accent/highlight).
-
-    IMPORTANT: Respond ONLY with valid JSON in this exact structure:
-    {
-      "colors": {
-        "background": "#FFFFFF",
-        "primaryText": "#111827",
-        "accent": "#6366F1"
-      },
-      "typography": {
-        "headlineFont": "Georgia, serif",
-        "bodyFont": "Arial, sans-serif"
-      },
-      "content": {
-        "supertitle": "YOU'RE INVITED TO",
-        "headline": "Short Catchy Event Title",
-        "dateAndTime": "Saturday, October 31st at 8:00 PM",
-        "location": "The Grand Hall, 123 Main St",
-        "footer": "Please RSVP by Friday!"
-      }
-    }`;
-
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    if (text.startsWith('\`\`\`json')) {
-      text = text.replace(/\`\`\`json\n?/g, '').replace(/\`\`\`\n?/g, '');
-    } else if (text.startsWith('\`\`\`')) {
-      text = text.replace(/\`\`\`\n?/g, '');
-    }
-
-    return JSON.parse(text);
-  } catch (error) {
-    console.error('Gemini Image Invitation Generation Error DETAILS:', {
-      message: error.message,
-      stack: error.stack
-    });
-    throw new Error('Failed to generate visual invitation data');
-  }
+  const cleanTheme = theme === 'None' ? '' : theme;
+  const design = await generateSmartInviteDesign(eventData, { tone, theme: cleanTheme });
+  const preset = getThemeConfig(design.themeId);
+  return {
+    themeId: design.themeId,
+    colors: {
+      background: preset.bgMid,
+      primaryText: preset.primaryText,
+      accent: preset.accent,
+    },
+    typography: {
+      headlineFont: preset.headlineFont,
+      bodyFont: preset.bodyFont,
+    },
+    content: {
+      supertitle: design.supertitle,
+      headline: design.headline,
+      dateAndTime: eventData.date ? new Date(eventData.date).toDateString() : 'Date TBD',
+      location: eventData.venue?.name || eventData.location || 'Location TBD',
+      footer: design.vibeTag || 'Tap to RSVP!',
+    },
+  };
 }
 
 /**
  * Parse natural language intent into a structured JSON action.
- * @param {string} userMessage The user's typed command.
- * @param {object} currentContext Contains context like active eventId, user's timezone, etc.
  */
 export async function parseUserIntent(userMessage, currentContext = {}) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
+    const prompt = `You are an intelligent AI Assistant built into the HostEze App.
+Map the user's natural language command strictly to one of:
+ADD_GUESTS, ADD_EXPENSE, CREATE_EVENT, UPDATE_EVENT, RSVP_GUEST, REMOVE_GUEST, GENERAL_CHAT.
 
-    const prompt = `You are an intelligent AI Assistant built into the HostEze App. 
-    Your job is to read the user's natural language command, and map it strictly to one of our app's defined actions by returning a structured JSON response.
+CURRENT CONTEXT:
+${JSON.stringify(currentContext, null, 2)}
 
-    DEFINED ACTIONS:
-    1. "ADD_GUESTS"
-       - Use this when the user mentions adding, inviting, or putting people on a guest list.
-       - Extract: Array of objects with "name", "phone" (if provided), and "email" (if provided).
-    2. "ADD_EXPENSE"
-       - Use this when the user mentions spending money, buying things, or adding a budget item.
-       - Extract: "description" (string), "amount" (number), "category" (string: Venue, Catering, Decor, Entertainment, Other).
-    3. "CREATE_EVENT"
-       - Use this when the user wants to start a new event, party, or get-together.
-       - Extract: "title" (string), "eventType" (string), "date" (YYYY-MM-DD or string if relative), "location" (string), "description" (string).
-       - * RULE: Do NOT return CREATE_EVENT if you cannot determine the "title" or "eventType" from the message or context. Return GENERAL_CHAT asking for clarification instead (e.g. "What kind of event is this and what should we call it?").
-    4. "UPDATE_EVENT"
-       - Use this when the user wants to explicitly change or update the date, time, location, title, or description of an existing event.
-       - Extract only the fields they want to change: "eventId" (if inferred), "title" (string), "date" (YYYY-MM-DD), "location" (string), "description" (string).
-    5. "RSVP_GUEST"
-       - Use this when the user mentions a guest is coming or not coming (RSVPing yes or no).
-       - Extract: "eventId", "guestName" (string), "status" (boolean: true for coming, false for not coming).
-    6. "REMOVE_GUEST"
-       - Use this when the user wants to remove or delete someone from the guest list.
-       - Extract: "eventId", "guestName" (string).
-    7. "GENERAL_CHAT"
-       - Use this for any other conversational inputs, specifically:
-         A. General greetings ("hello", "how are you").
-         B. Clarifications: If the user wants to Add Guests or Expenses, but doesn't specify an Event AND there is no "eventId" in the CURRENT CONTEXT, you MUST ask them which event they mean based on the "userEvents" list provided.
-         C. Analytical queries: If the user asks "how many guests do I have?" or "what's my budget?", read the "activeEventStats" provided in the context and answer conversationally. Do NOT guess.
+USER MESSAGE:
+"${userMessage}"
 
-    CURRENT CONTEXT:
-    ${JSON.stringify(currentContext, null, 2)}
+Respond ONLY with valid JSON:
+{
+  "action": "GENERAL_CHAT",
+  "message": "...",
+  "data": {}
+}`;
 
-    USER MESSAGE: 
-    "${userMessage}"
-
-    IMPORTANT INSTRUCTIONS:
-    - You must read the "history" array provided inside CURRENT CONTEXT. It contains the last few messages of our dialogue. Use this to remember what we are talking about (e.g. if you just asked "Which event?", the user's reply "Birthday" is answering that question!).
-    - Respond ONLY with valid JSON. Do not wrap it in markdown codeblocks. Do not include extra conversational text outside the JSON.
-    - The JSON MUST have an "action" key (one of ADD_GUESTS, ADD_EXPENSE, CREATE_EVENT, UPDATE_EVENT, RSVP_GUEST, REMOVE_GUEST, GENERAL_CHAT).
-    - If action is ADD_GUESTS, include "data": { "eventId" (if inferred from context or message), "guests": [{name, phone, email}] }
-       * RULE: Do NOT return ADD_GUESTS if you cannot determine the eventId. Return GENERAL_CHAT asking for clarification instead.
-    - If action is ADD_EXPENSE, include "data": { "eventId", "description", "amount", "category" }
-       * RULE: Do NOT return ADD_EXPENSE if you cannot determine the eventId. Return GENERAL_CHAT asking for clarification instead.
-    - If action is CREATE_EVENT, include "data": { "title", "eventType", "date", "location", "description" }
-    - If action is UPDATE_EVENT, include "data": { "eventId", "title", "date", "location", "description" }. Only include fields to be updated.
-       * RULE: Do NOT return UPDATE_EVENT if you cannot determine the eventId. Return GENERAL_CHAT asking for clarification instead.
-    - If action is RSVP_GUEST, include "data": { "eventId", "guestName", "status" }
-    - If action is REMOVE_GUEST, include "data": { "eventId", "guestName" }
-    - If action is GENERAL_CHAT, include "data": { }
-    - Always output a conversational "message" key inside the root JSON to show to the user.
-       * If answering a question based on stats, put the answer here.
-       * If confirming an action, put the confirmation here (e.g., "Adding 2 guests!").
-       * If asking for clarification, put the question here (e.g., "Which event should I add this to? You have 'Birthday' and 'Wedding'.").
-    
-    EXPECTED JSON FORMAT:
-    {
-      "action": "...",
-      "message": "...",
-      "data": {}
-    }
-    `;
-
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    if (text.startsWith('\`\`\`json')) {
-      text = text.replace(/\`\`\`json\n?/g, '').replace(/\`\`\`\n?/g, '');
-    } else if (text.startsWith('\`\`\`')) {
-      text = text.replace(/\`\`\`\n?/g, '');
-    }
-
-    return JSON.parse(text);
+    const text = await generateTextWithGemini(prompt);
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Intent Parser Error DETAILS:', error);
     throw new Error('Failed to parse AI intent');
@@ -825,34 +714,20 @@ export async function parseUserIntent(userMessage, currentContext = {}) {
  */
 export async function getVenueDetails(venueQuery) {
   try {
-    const model = genAI.getGenerativeModel({ model: DEFAULT_MODEL });
-
-    const prompt = `You are an expert event planner and venue locator. The user has provided a venue name or address: "${venueQuery}".
-
-Please extract or deduce the standard details for this venue based on publicly known information.
-If the venue is highly specific or well-known, provide accurate details. If it's vague, make reasonable assumptions for a standard venue of that type, but leave specific fields blank if entirely unknown.
-
-IMPORTANT: Respond ONLY with valid JSON in this exact format. Do not use markdown blocks.
+    const prompt = `You are an expert event planner and venue locator. Venue query: "${venueQuery}".
+Respond ONLY with valid JSON:
 {
-  "name": "Exact Name of Venue", // String or extract from query
-  "address": "123 Main St, City, Country", // Full address or extract from query
-  "capacity": 200, // Number or leave null if completely unknown
-  "phone": "+1 555-0123", // String or empty string
-  "contact": "Event Coordinator", // General contact role or name
-  "amenities": ["Parking", "WiFi", "Wheelchair Accessible", "Sound System", "Air Conditioning"], // List matching typical venue amenities
-  "notes": "A beautiful venue located centrally..." // 1-2 sentences of helpful notes about this location
+  "name": "Exact Name of Venue",
+  "address": "123 Main St, City, Country",
+  "capacity": 200,
+  "phone": "",
+  "contact": "Event Coordinator",
+  "amenities": ["Parking", "WiFi"],
+  "notes": "Helpful summary"
 }`;
 
-    const result = await model.generateContent(prompt);
-    let text = result.response.text().trim();
-
-    if (text.startsWith('\`\`\`json')) {
-      text = text.replace(/\`\`\`json\n?/g, '').replace(/\`\`\`\n?/g, '');
-    } else if (text.startsWith('\`\`\`')) {
-      text = text.replace(/\`\`\`\n?/g, '');
-    }
-
-    return JSON.parse(text);
+    const text = await generateTextWithGemini(prompt, { model: INVITE_TEXT_MODEL });
+    return JSON.parse(cleanJsonResponse(text));
   } catch (error) {
     console.error('Gemini Venue Details Error:', error);
     throw new Error('Failed to generate venue details');

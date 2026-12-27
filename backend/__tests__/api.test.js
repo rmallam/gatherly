@@ -91,9 +91,10 @@ describe('Event Data Validation', () => {
     };
 
     it('should validate complete event data', () => {
+        const nextYear = new Date().getFullYear() + 1;
         const validEvent = {
             title: 'Birthday Party',
-            date: '2025-12-25',
+            date: `${nextYear}-12-25`,
             time: '18:00',
             venue: 'My House'
         };
@@ -103,8 +104,9 @@ describe('Event Data Validation', () => {
     });
 
     it('should reject event without title', () => {
+        const nextYear = new Date().getFullYear() + 1;
         const invalidEvent = {
-            date: '2025-12-25',
+            date: `${nextYear}-12-25`,
             time: '18:00'
         };
 

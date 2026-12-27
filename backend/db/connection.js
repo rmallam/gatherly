@@ -70,6 +70,18 @@ export async function initializeDatabase() {
                 console.log('✓ Created auth_otp_codes table');
             }
 
+            // Auto-run Magic Invites & Guest Engagement migration if needed
+            try {
+                await client.query('SELECT rsvp_status, song_request FROM guests LIMIT 1');
+                await client.query('SELECT 1 FROM shared_invite_backdrops LIMIT 1');
+            } catch (err) {
+                console.log('Running 20261228_magic_invites migration...');
+                const migrationPath = join(__dirname, './migrations/20261228_magic_invites.sql');
+                const migrationSql = await fs.readFile(migrationPath, 'utf8');
+                await client.query(migrationSql);
+                console.log('✓ Ran 20261228_magic_invites migration');
+            }
+
 
         } catch (err) {
             console.warn('⚠️  Database tables may not exist. Run migrations manually if needed.');
