@@ -355,10 +355,13 @@ const Profile = () => {
             <div className="profile-footer">
                 <div className="footer-text">
                     Crafted with care by the Vyogo Team<br/>
-                    Copyright © 2026 Vyogo Tech<br/>
+                    Copyright © 2026 Vyogo Technologies<br/>
                     <br/>
-                    <a href="https://vyogo.tech/privacy" target="_blank" className="footer-links">Privacy Policy</a><br/>
-                    v1.0.0
+                    <a href="https://events.hosteze.app/privacy-policy.html" target="_blank" rel="noopener noreferrer" className="footer-links">Privacy Policy</a>
+                    {' • '}
+                    <a href="https://events.hosteze.app/delete-account.html" target="_blank" rel="noopener noreferrer" className="footer-links">Data Deletion</a>
+                    <br/>
+                    v1.9.1
                 </div>
             </div>
             

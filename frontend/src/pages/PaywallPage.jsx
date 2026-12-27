@@ -281,7 +281,7 @@ const PaywallPage = () => {
                     Trial ends upon cancelation. Recurring billing after free trial,<br/>
                     cancel anytime.<br/>
                     <br/>
-                    <span onClick={handleRestore} style={{cursor: 'pointer', textDecoration: 'underline'}}>Restore Purchases</span> • <a href="#">Terms of Service</a> • <a href="#">Privacy Policy</a>
+                    <span onClick={handleRestore} style={{cursor: 'pointer', textDecoration: 'underline'}}>Restore Purchases</span> • <a href="https://events.hosteze.app/privacy-policy.html" target="_blank" rel="noopener noreferrer">Terms &amp; Privacy Policy</a>
                 </div>
             </div>
 

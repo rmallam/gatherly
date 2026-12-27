@@ -213,6 +213,16 @@ const Login = () => {
                             </div>
                         </>
                     )}
+
+                    <div style={{ marginTop: '1.5rem', paddingTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.08)', textAlign: 'center', fontSize: '0.78rem', color: 'var(--text-tertiary, #94a3b8)' }}>
+                        <a href="https://events.hosteze.app/privacy-policy.html" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
+                            Privacy Policy
+                        </a>
+                        {' • '}
+                        <a href="https://events.hosteze.app/delete-account.html" target="_blank" rel="noopener noreferrer" style={{ color: 'inherit', textDecoration: 'underline' }}>
+                            Account &amp; Data Deletion
+                        </a>
+                    </div>
                 </div>
             </div>
         </div>

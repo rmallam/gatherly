@@ -27,6 +27,7 @@ const NotificationList = lazy(() => import('./pages/NotificationList'));
 const MyContacts = lazy(() => import('./pages/MyContacts'));
 const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
 const PaywallPage = lazy(() => import('./pages/PaywallPage'));
+const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
 
 // Full-screen fallback while a route chunk downloads.
 const RouteLoading = () => (
@@ -146,6 +147,8 @@ function App() {
                             {/* Public routes */}
                             <Route path="/login" element={<Login />} />
                             <Route path="/signup" element={<Signup />} />
+                            <Route path="/privacy" element={<PrivacyPolicy />} />
+                            <Route path="/privacy-policy" element={<PrivacyPolicy />} />
                             <Route path="/rsvp/:eventId/:guestId" element={<RSVP />} />
                             <Route path="/invite/:id" element={<PublicInvitation />} />
 

@@ -3320,8 +3320,18 @@ app.post('/api/events/:eventId/ai/venue-details', aiLimiter, authMiddleware, req
 });
 
 // ============================================================================
-// FRONTEND SERVING (Must be last)
+// STATIC LEGAL PAGES & FRONTEND SERVING (Must be last)
 // ============================================================================
+
+// Always serve crawlable static HTML for Google Play / App Store policy reviewers
+// regardless of whether .html suffix is included in the URL.
+app.get(['/privacy', '/privacy-policy', '/privacy-policy.html'], (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'privacy-policy.html'));
+});
+
+app.get(['/delete-account', '/delete-account.html'], (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'delete-account.html'));
+});
 
 // SPA fallback - serve index.html for all non-API/non-asset routes
 app.get('*', (req, res) => {
