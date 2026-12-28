@@ -199,7 +199,17 @@ jobs:
             },
           });
 
-          const commitRes = await pub.edits.commit({ packageName: PACKAGE_NAME, editId });
+          let commitRes;
+          try {
+            commitRes = await pub.edits.commit({ packageName: PACKAGE_NAME, editId });
+          } catch (commitErr) {
+            if (String(commitErr.message || '').includes('changesNotSentForReview')) {
+              console.log('App requires manual review submission in Play Console; committing with changesNotSentForReview=true...');
+              commitRes = await pub.edits.commit({ packageName: PACKAGE_NAME, editId, changesNotSentForReview: true });
+            } else {
+              throw commitErr;
+            }
+          }
           console.log('Successfully published to Google Play Production:', commitRes.data.id);
         })().catch((err) => {
           console.error('Google Play upload failed:', err.response?.data || err.message);
