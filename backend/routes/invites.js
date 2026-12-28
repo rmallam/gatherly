@@ -70,6 +70,54 @@ function formatInitials(fullName) {
     return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 }
 
+function canUserManageEvent(eventRow, user) {
+    if (!eventRow || !user) return false;
+    if (String(eventRow.user_id) === String(user.id)) return true;
+    if (user.is_admin) return true;
+    const orgLists = [eventRow.organizers, eventRow.data?.organizers].filter(Array.isArray);
+    for (const list of orgLists) {
+        if (
+            list.some(
+                (org) =>
+                    org &&
+                    (String(org.id || org.user_id || org.userId) === String(user.id) ||
+                        (user.email && org.email && org.email.toLowerCase() === user.email.toLowerCase()) ||
+                        (user.phone && org.phone && normalizePhoneDigits(org.phone) === normalizePhoneDigits(user.phone)))
+            )
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+async function persistEventInviteData(eventId, updatedData, coverImageUrl) {
+    const jsonStr = JSON.stringify(updatedData);
+    try {
+        await query('UPDATE events SET data = $1, cover_image_url = $2 WHERE id = $3', [
+            jsonStr,
+            coverImageUrl,
+            eventId,
+        ]);
+    } catch (err) {
+        if (err?.code === '42703' || String(err?.message || '').includes('cover_image_url')) {
+            try {
+                await query('ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_image_url TEXT');
+                await query('UPDATE events SET data = $1, cover_image_url = $2 WHERE id = $3', [
+                    jsonStr,
+                    coverImageUrl,
+                    eventId,
+                ]);
+                return;
+            } catch {
+                await query('UPDATE events SET data = $1 WHERE id = $2', [jsonStr, eventId]);
+                return;
+            }
+        }
+        throw err;
+    }
+}
+
 function getArtQuotaInfo(user, eventData) {
     const isPro =
         (user?.subscription_tier === 'pro' || user?.subscription_tier === 'premium') &&
@@ -210,21 +258,23 @@ router.post('/events/:id/ai-invite-design', inviteAiLimiter, authMiddleware, asy
         const eventId = req.params.id;
         const { tone = 'Casual', theme = '', prompt = '', themeId = '', autoSave = true, clearBackdrop = false } = req.body || {};
 
-        const eventResult = await query(
-            'SELECT id, title, description, date, location, data FROM events WHERE id = $1 AND user_id = $2',
-            [eventId, req.user.id]
-        );
+        const eventResult = await query('SELECT * FROM events WHERE id = $1', [eventId]);
         if (eventResult.rows.length === 0) {
-            return res.status(403).json({ error: 'Not authorized or event not found' });
+            return res.status(404).json({ error: 'Event not found' });
+        }
+        const dbEvent = eventResult.rows[0];
+        if (!canUserManageEvent(dbEvent, req.user)) {
+            return res.status(403).json({
+                error: 'Only the event host can customize the invitation design. You can still copy or share the invite link!',
+            });
         }
 
         const userResult = await query(
             'SELECT subscription_tier, subscription_status FROM users WHERE id = $1',
             [req.user.id]
-        );
+        ).catch(() => ({ rows: [] }));
         const userRow = userResult.rows[0] || req.user;
 
-        const dbEvent = eventResult.rows[0];
         const currentData = dbEvent.data || {};
         const eventPayload = {
             title: dbEvent.title,
@@ -269,10 +319,7 @@ router.post('/events/:id/ai-invite-design', inviteAiLimiter, authMiddleware, asy
                 ...currentData,
                 inviteDesign: mergedDesign,
             };
-            await query(
-                'UPDATE events SET data = $1, cover_image_url = $2 WHERE id = $3 AND user_id = $4',
-                [JSON.stringify(updatedData), coverImageUrl, eventId, req.user.id]
-            );
+            await persistEventInviteData(eventId, updatedData, coverImageUrl);
         }
 
         res.json({
@@ -294,21 +341,23 @@ router.post('/events/:id/ai-invite-backdrop', inviteAiLimiter, authMiddleware, a
         const eventId = req.params.id;
         const { tone = 'Casual', theme = '', prompt = '', themeId = '', cachedBackdropId = null } = req.body || {};
 
-        const eventResult = await query(
-            'SELECT id, title, description, date, location, data FROM events WHERE id = $1 AND user_id = $2',
-            [eventId, req.user.id]
-        );
+        const eventResult = await query('SELECT * FROM events WHERE id = $1', [eventId]);
         if (eventResult.rows.length === 0) {
-            return res.status(403).json({ error: 'Not authorized or event not found' });
+            return res.status(404).json({ error: 'Event not found' });
+        }
+        const dbEvent = eventResult.rows[0];
+        if (!canUserManageEvent(dbEvent, req.user)) {
+            return res.status(403).json({
+                error: 'Only the event host can customize the invitation artwork.',
+            });
         }
 
         const userResult = await query(
             'SELECT subscription_tier, subscription_status FROM users WHERE id = $1',
             [req.user.id]
-        );
+        ).catch(() => ({ rows: [] }));
         const userRow = userResult.rows[0] || req.user;
 
-        const dbEvent = eventResult.rows[0];
         const currentData = dbEvent.data || {};
         const quota = getArtQuotaInfo(userRow, currentData);
 
@@ -342,10 +391,7 @@ router.post('/events/:id/ai-invite-backdrop', inviteAiLimiter, authMiddleware, a
                 ...currentData,
                 inviteDesign: mergedDesign,
             };
-            await query(
-                'UPDATE events SET data = $1, cover_image_url = $2 WHERE id = $3 AND user_id = $4',
-                [JSON.stringify(updatedData), coverImageUrl, eventId, req.user.id]
-            );
+            await persistEventInviteData(eventId, updatedData, coverImageUrl);
 
             return res.json({
                 backdropUrl: cached.image_data,
@@ -422,10 +468,7 @@ router.post('/events/:id/ai-invite-backdrop', inviteAiLimiter, authMiddleware, a
             aiArtUsed: newAiArtUsed,
             inviteDesign: mergedDesign,
         };
-        await query(
-            'UPDATE events SET data = $1, cover_image_url = $2 WHERE id = $3 AND user_id = $4',
-            [JSON.stringify(updatedData), coverImageUrl, eventId, req.user.id]
-        );
+        await persistEventInviteData(eventId, updatedData, coverImageUrl);
 
         res.json({
             backdropUrl: generated.backdropUrl,
@@ -446,15 +489,17 @@ router.post('/events/:id/ai-invite-backdrop', inviteAiLimiter, authMiddleware, a
 router.put('/events/:id/invite-design', authMiddleware, async (req, res) => {
     try {
         const eventId = req.params.id;
-        const eventResult = await query(
-            'SELECT id, title, data FROM events WHERE id = $1 AND user_id = $2',
-            [eventId, req.user.id]
-        );
+        const eventResult = await query('SELECT * FROM events WHERE id = $1', [eventId]);
         if (eventResult.rows.length === 0) {
-            return res.status(403).json({ error: 'Not authorized or event not found' });
+            return res.status(404).json({ error: 'Event not found' });
         }
 
         const dbEvent = eventResult.rows[0];
+        if (!canUserManageEvent(dbEvent, req.user)) {
+            return res.status(403).json({
+                error: 'Only the event host can save changes to the invitation design.',
+            });
+        }
         const currentData = dbEvent.data || {};
         const mergedDesign = sanitizeInviteDesignPayload(
             req.body?.inviteDesign || req.body || {},
@@ -468,10 +513,7 @@ router.put('/events/:id/invite-design', authMiddleware, async (req, res) => {
             inviteDesign: mergedDesign,
         };
 
-        await query(
-            'UPDATE events SET data = $1, cover_image_url = $2 WHERE id = $3 AND user_id = $4',
-            [JSON.stringify(updatedData), coverImageUrl, eventId, req.user.id]
-        );
+        await persistEventInviteData(eventId, updatedData, coverImageUrl);
 
         res.json({
             success: true,

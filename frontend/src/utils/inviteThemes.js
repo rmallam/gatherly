@@ -242,10 +242,37 @@ export function getPublicAppBaseUrl() {
     if (import.meta.env.VITE_APP_URL) {
         return import.meta.env.VITE_APP_URL.replace(/\/$/, '');
     }
-    if (typeof window !== 'undefined' && window.location?.origin && !window.location.origin.includes('capacitor://')) {
-        return window.location.origin;
+    if (typeof window !== 'undefined' && window.location?.origin) {
+        const origin = window.location.origin;
+        const isCapacitorOrLocal =
+            origin.includes('capacitor://') ||
+            origin.includes('ionic://') ||
+            origin === 'https://localhost' ||
+            origin === 'http://localhost';
+        if (!isCapacitorOrLocal) {
+            return origin;
+        }
     }
     return 'https://events.hosteze.app';
+}
+
+export function formatCleanVenueLine(event) {
+    if (!event) return '';
+    const v = event.venue || event.data?.venue || null;
+    const name = (v?.name || '').trim();
+    const address = (v?.address || event.location || '').trim();
+    if (!name && !address) return '';
+    if (name && address.toLowerCase().startsWith(name.toLowerCase())) {
+        return address;
+    }
+    // Deduplicate accidental "42 Example St, 42 Example St, Melbourne..." strings
+    const parts = address.split(',').map((p) => p.trim()).filter(Boolean);
+    const deduped = parts.filter((part, idx) => idx === 0 || part.toLowerCase() !== parts[idx - 1].toLowerCase());
+    const cleanAddr = deduped.join(', ');
+    if (name && !cleanAddr.toLowerCase().startsWith(name.toLowerCase())) {
+        return `${name}, ${cleanAddr}`;
+    }
+    return cleanAddr || name;
 }
 
 export function getGroupInviteUrl(eventId) {

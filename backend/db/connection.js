@@ -70,15 +70,26 @@ export async function initializeDatabase() {
                 console.log('✓ Created auth_otp_codes table');
             }
 
-            // Auto-run Magic Invites & Guest Engagement migration if needed
+            // Auto-run Magic Invites, prod-only columns & Guest Engagement migration (idempotent)
             try {
-                await client.query('SELECT rsvp_status, song_request FROM guests LIMIT 1');
+                await client.query(`
+                    ALTER TABLE users  ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT false;
+                    ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_image_url TEXT;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS rsvp_status VARCHAR(20);
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS dietary_restrictions VARCHAR(255);
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS guest_note VARCHAR(280);
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS song_request VARCHAR(180);
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS bringing_item VARCHAR(180);
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS rsvp_updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+                `);
                 await client.query('SELECT 1 FROM shared_invite_backdrops LIMIT 1');
             } catch (err) {
                 console.log('Running 20261228_magic_invites migration...');
                 const migrationPath = join(__dirname, './migrations/20261228_magic_invites.sql');
                 const migrationSql = await fs.readFile(migrationPath, 'utf8');
                 await client.query(migrationSql);
+                await client.query('ALTER TABLE events ADD COLUMN IF NOT EXISTS cover_image_url TEXT;');
                 console.log('✓ Ran 20261228_magic_invites migration');
             }
 

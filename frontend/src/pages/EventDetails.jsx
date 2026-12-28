@@ -473,6 +473,7 @@ const EventDetails = () => {
                     </div>
 
                     <div className="tour-add-guest-actions" style={{ display: 'flex', gap: '0.65rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                        {event.role !== 'guest' && (
                         <button
                             type="button"
                             onClick={() => setShowAiInviteModal(true)}
@@ -481,10 +482,21 @@ const EventDetails = () => {
                         >
                             <Wand2 size={16} /> AI Invite Studio
                         </button>
+                        )}
                         <button
                             type="button"
                             onClick={async () => {
-                                await navigator.clipboard.writeText(getGroupInviteUrl(id));
+                                const url = getGroupInviteUrl(id);
+                                try {
+                                    await navigator.clipboard.writeText(url);
+                                } catch {
+                                    const ta = document.createElement('textarea');
+                                    ta.value = url;
+                                    document.body.appendChild(ta);
+                                    ta.select();
+                                    document.execCommand('copy');
+                                    document.body.removeChild(ta);
+                                }
                                 setCopiedGroupInvite(true);
                                 setTimeout(() => setCopiedGroupInvite(false), 2200);
                             }}

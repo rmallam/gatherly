@@ -256,4 +256,40 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
             { item: 'box of Kaju Katli', by: 'Priya S.' },
         ]);
     });
+
+    it('allows co-organizers to save invite designs, blocks non-host guests with 403, and self-heals missing cover_image_url column', async () => {
+        const coOrgId = uuidv4();
+        const outsiderId = uuidv4();
+        await memPool.query(
+            `INSERT INTO users (id, name, email, password) VALUES ($1, 'Co Org', 'coorg@example.com', 'pw'), ($2, 'Guest User', 'guest@example.com', 'pw')`,
+            [coOrgId, outsiderId]
+        );
+
+        // Attach co-organizer to event data JSONB
+        const curEv = await memPool.query('SELECT data FROM events WHERE id = $1', [eventId]);
+        const evData = curEv.rows[0].data || {};
+        evData.organizers = [{ id: coOrgId, email: 'coorg@example.com' }];
+        await memPool.query('UPDATE events SET data = $1 WHERE id = $2', [JSON.stringify(evData), eventId]);
+
+        const coOrgToken = generateToken({ id: coOrgId, email: 'coorg@example.com' });
+        const outsiderToken = generateToken({ id: outsiderId, email: 'guest@example.com' });
+
+        // Outsider / guest gets clear 403
+        const guestTry = await request(app)
+            .put(`/api/events/${eventId}/invite-design`)
+            .set('Authorization', `Bearer ${outsiderToken}`)
+            .send({ inviteDesign: { themeId: 'tropical-fiesta', headline: 'Guest Edit' } });
+        expect(guestTry.status).toBe(403);
+
+        // Simulate production schema missing cover_image_url before migration
+        await memPool.query('ALTER TABLE events DROP COLUMN cover_image_url');
+
+        // Co-organizer saves invite design -> self-heals without 500
+        const coOrgSave = await request(app)
+            .put(`/api/events/${eventId}/invite-design`)
+            .set('Authorization', `Bearer ${coOrgToken}`)
+            .send({ inviteDesign: { themeId: 'tropical-fiesta', headline: 'Co-Org Fiesta' } });
+        expect(coOrgSave.status).toBe(200);
+        expect(coOrgSave.body.inviteDesign.headline).toBe('Co-Org Fiesta');
+    });
 });

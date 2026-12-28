@@ -405,6 +405,7 @@ const OverviewTab = ({ event, onTabChange }) => {
                         </div>
 
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                            {event.role !== 'guest' && (
                             <button
                                 type="button"
                                 onClick={() => setShowInviteStudio(true)}
@@ -425,11 +426,21 @@ const OverviewTab = ({ event, onTabChange }) => {
                             >
                                 <Wand2 size={15} /> Design AI Invite
                             </button>
+                            )}
 
                             <button
                                 type="button"
                                 onClick={async () => {
-                                    await navigator.clipboard.writeText(groupUrl);
+                                    try {
+                                        await navigator.clipboard.writeText(groupUrl);
+                                    } catch {
+                                        const ta = document.createElement('textarea');
+                                        ta.value = groupUrl;
+                                        document.body.appendChild(ta);
+                                        ta.select();
+                                        document.execCommand('copy');
+                                        document.body.removeChild(ta);
+                                    }
                                     setCopiedGroupLink(true);
                                     setTimeout(() => setCopiedGroupLink(false), 2200);
                                 }}

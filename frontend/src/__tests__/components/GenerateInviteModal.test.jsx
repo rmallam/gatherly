@@ -122,4 +122,31 @@ describe('GenerateInviteModal (Host AI Invite Studio)', () => {
             );
         });
     });
+
+    it('copies group link synchronously inside the tap gesture without blocking on async save', async () => {
+        const writeTextMock = vi.fn().mockResolvedValue(undefined);
+        Object.assign(navigator, {
+            clipboard: { writeText: writeTextMock },
+        });
+
+        render(
+            <GenerateInviteModal
+                isOpen={true}
+                onClose={vi.fn()}
+                event={{
+                    ...sampleEvent,
+                    location: '42 Example St, 42 Example St, Melbourne VIC 3000, Australia',
+                }}
+                onInviteGenerated={vi.fn()}
+            />
+        );
+
+        // Deduplicated address should appear in preview without "42 Example St, 42 Example St"
+        expect(screen.getByText(/42 Example St, Melbourne VIC 3000, Australia/i)).toBeInTheDocument();
+        expect(screen.queryByText(/42 Example St, 42 Example St/i)).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Copy Group Link/i }));
+        expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('/invite/evt-101'));
+        expect(await screen.findByText(/Group RSVP link copied!/i)).toBeInTheDocument();
+    });
 });

@@ -11,6 +11,8 @@ import {
     Share2,
     RotateCcw,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { Share } from '@capacitor/share';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
 import API_URL from '../config/api';
@@ -19,17 +21,45 @@ import {
     getInviteTheme,
     getGroupInviteUrl,
     buildCleanWhatsAppInviteText,
+    formatCleanVenueLine,
 } from '../utils/inviteThemes';
 import './GenerateInviteModal.css';
 
 const TONE_OPTIONS = ['Casual', 'Fun', 'Formal', 'Humorous'];
 
+async function copyTextRobust(text) {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            return true;
+        }
+    } catch {
+        // Fallback below for mobile WebViews or post-gesture contexts
+    }
+    try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+    } catch {
+        return false;
+    }
+}
+
 const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
-    const { token } = useAuth();
+    const { token: authToken } = useAuth();
     const { fetchEvents } = useApp();
     const dialogRef = useRef(null);
     const uid = useId();
 
+    const token = authToken || (typeof window !== 'undefined' ? window.localStorage?.getItem?.('token') : null);
     const existingDesign = event?.inviteDesign || event?.data?.inviteDesign || {};
 
     const [tone, setTone] = useState(existingDesign.tone || 'Casual');
@@ -63,7 +93,6 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const [statusMessage, setStatusMessage] = useState('');
     const [errorMessage, setErrorMessage] = useState('');
 
-    // Sync state when modal opens for an event
     useEffect(() => {
         if (!isOpen || !event) return;
         const d = event.inviteDesign || event.data?.inviteDesign || {};
@@ -92,7 +121,6 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         setErrorMessage('');
     }, [isOpen, event?.id]);
 
-    // Open/close native <dialog> via showModal() per Modern Web Guidance
     useEffect(() => {
         const dialog = dialogRef.current;
         if (!dialog) return;
@@ -105,7 +133,6 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         }
     }, [isOpen, event]);
 
-    // Load community cached AI backdrops ($0 reuse)
     useEffect(() => {
         if (!isOpen || !token) return;
         let cancelled = false;
@@ -129,6 +156,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const activeTheme = getInviteTheme(themeId);
     const groupInviteUrl = getGroupInviteUrl(event.id);
     const previewEmojis = floatingEmojis || activeTheme.emojis;
+    const cleanVenueText = formatCleanVenueLine(event);
 
     const buildCurrentDesignPayload = () => ({
         themeId,
@@ -176,7 +204,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                     autoSave: true,
                 }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || 'Failed to generate AI invite style');
 
             applyServerDesign(data.inviteDesign);
@@ -208,7 +236,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                     cachedBackdropId,
                 }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) {
                 if (data.aiArtCredits) setAiArtCredits(data.aiArtCredits);
                 throw new Error(data.message || data.error || 'Could not generate custom artwork');
@@ -219,7 +247,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
             setStatusMessage(
                 cachedBackdropId
                     ? '🎨 Community backdrop applied (0 credits used)!'
-                    : '🎨 Custom AI backdrop generated & saved to your invite!'
+                    : '🎨 Custom AI backdrop generated & saved!'
             );
             fetchEvents?.();
         } catch (err) {
@@ -229,9 +257,11 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         }
     };
 
-    const persistDesign = async () => {
-        setIsSaving(true);
-        setErrorMessage('');
+    const persistDesign = async ({ silent = false } = {}) => {
+        if (!silent) {
+            setIsSaving(true);
+            setErrorMessage('');
+        }
         try {
             const payload = buildCurrentDesignPayload();
             const res = await fetch(`${API_URL}/events/${event.id}/invite-design`, {
@@ -242,16 +272,20 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                 },
                 body: JSON.stringify({ inviteDesign: payload }),
             });
-            const data = await res.json();
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || 'Failed to save invite design');
 
-            await fetchEvents?.();
+            fetchEvents?.();
             if (onInviteGenerated) {
                 onInviteGenerated(data.inviteDesign);
             }
             return data.inviteDesign;
+        } catch (err) {
+            if (!silent) throw err;
+            console.warn('Background design save skipped:', err.message);
+            return buildCurrentDesignPayload();
         } finally {
-            setIsSaving(false);
+            if (!silent) setIsSaving(false);
         }
     };
 
@@ -264,38 +298,65 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         }
     };
 
+    // Execute copy immediately inside the user tap gesture (never blocked by network latency)
     const handleCopyGroupLink = async () => {
-        try {
-            await persistDesign();
-            await navigator.clipboard.writeText(groupInviteUrl);
+        setErrorMessage('');
+        const copied = await copyTextRobust(groupInviteUrl);
+        if (copied) {
             setCopiedLink(true);
-            setStatusMessage('🔗 Group RSVP link copied! Drop it in any WhatsApp group.');
+            setStatusMessage('🔗 Group RSVP link copied! Paste it into any WhatsApp group.');
             setTimeout(() => setCopiedLink(false), 2500);
-        } catch (err) {
-            setErrorMessage(err.message || 'Could not copy link');
+        } else {
+            setErrorMessage(`Copy link manually: ${groupInviteUrl}`);
         }
+        persistDesign({ silent: true });
     };
 
+    // Execute WhatsApp / Native Share immediately inside the user tap gesture so mobile browsers never block it
     const handleShareWhatsAppGroup = async () => {
-        try {
-            const saved = await persistDesign();
-            const eventWithDesign = { ...event, inviteDesign: saved };
-            const text = buildCleanWhatsAppInviteText(eventWithDesign, groupInviteUrl);
-            const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
-            window.open(waUrl, '_blank', 'noopener,noreferrer');
-        } catch (err) {
-            setErrorMessage(err.message);
+        setErrorMessage('');
+        const currentDesign = buildCurrentDesignPayload();
+        const eventWithDesign = { ...event, inviteDesign: currentDesign };
+        const text = buildCleanWhatsAppInviteText(eventWithDesign, groupInviteUrl);
+
+        // Save latest tweaks in parallel without delaying the share gesture
+        persistDesign({ silent: true });
+
+        if (Capacitor.isNativePlatform()) {
+            try {
+                await Share.share({
+                    title: currentDesign.headline || event.title,
+                    text,
+                    dialogTitle: 'Share Event Invitation',
+                });
+                return;
+            } catch (err) {
+                if (err?.message?.toLowerCase().includes('cancel')) return;
+            }
         }
+
+        const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+        const link = document.createElement('a');
+        link.href = waUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     };
 
     const handleDownloadPoster = async () => {
-        try {
-            await persistDesign();
-            const posterUrl = `${API_URL}/public/events/${event.id}/poster.png?download=1&v=${Date.now()}`;
-            window.open(posterUrl, '_blank', 'noopener,noreferrer');
-        } catch (err) {
-            setErrorMessage(err.message);
-        }
+        setErrorMessage('');
+        await persistDesign({ silent: true });
+        const posterUrl = `${API_URL}/public/events/${event.id}/poster.png?download=1&v=${Date.now()}`;
+        const link = document.createElement('a');
+        link.href = posterUrl;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.download = 'hosteze-invite-poster.png';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
     };
 
     const formattedPreviewDate = event.date
@@ -320,34 +381,35 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         >
             {/* Studio Header */}
             <div className="invite-studio-header">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
                     <div
                         style={{
-                            width: 36,
-                            height: 36,
+                            width: 34,
+                            height: 34,
                             borderRadius: 10,
                             background: 'linear-gradient(135deg, #6366f1, #ec4899)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
+                            flexShrink: 0,
                         }}
                     >
-                        <Sparkles size={18} color="#fff" />
+                        <Sparkles size={17} color="#fff" />
                     </div>
-                    <div>
+                    <div style={{ minWidth: 0 }}>
                         <h1
                             id={`${uid}-studio-title`}
-                            style={{ margin: 0, fontSize: '1.1rem', fontWeight: 700, color: '#f8fafc' }}
+                            style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#f8fafc' }}
                         >
                             AI Invite Studio
                         </h1>
-                        <p style={{ margin: 0, fontSize: '0.78rem', color: '#94a3b8' }}>
-                            Live themed RSVP page + WhatsApp poster preview
+                        <p style={{ margin: 0, fontSize: '0.73rem', color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            Themed RSVP page + WhatsApp poster
                         </p>
                     </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
                     <a
                         href={`/invite/${event.id}`}
                         target="_blank"
@@ -355,25 +417,25 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                         style={{
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '0.35rem',
-                            padding: '0.45rem 0.75rem',
+                            gap: '0.3rem',
+                            padding: '0.42rem 0.65rem',
                             borderRadius: 10,
-                            fontSize: '0.8rem',
+                            fontSize: '0.76rem',
                             fontWeight: 600,
                             color: '#cbd5e1',
                             background: 'rgba(255,255,255,0.07)',
                             textDecoration: 'none',
                         }}
                     >
-                        Preview Page <ExternalLink size={14} />
+                        Preview <ExternalLink size={13} />
                     </a>
                     <button
                         type="button"
                         onClick={onClose}
                         aria-label="Close AI Invite Studio"
                         style={{
-                            width: 38,
-                            height: 38,
+                            width: 36,
+                            height: 36,
                             borderRadius: 10,
                             border: 'none',
                             background: 'rgba(255,255,255,0.06)',
@@ -384,15 +446,39 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             justifyContent: 'center',
                         }}
                     >
-                        <X size={20} />
+                        <X size={19} />
                     </button>
                 </div>
             </div>
 
             {/* Studio Split Workspace */}
             <div className="invite-studio-body">
+                {/*Status / Error Banner right at top of scroll view so mobile users always see feedback */}
+                {(statusMessage || errorMessage) && (
+                    <div
+                        role="status"
+                        aria-live="polite"
+                        style={{
+                            gridColumn: '1 / -1',
+                            padding: '0.65rem 0.9rem',
+                            borderRadius: 12,
+                            fontSize: '0.83rem',
+                            fontWeight: 600,
+                            background: errorMessage
+                                ? 'rgba(239, 68, 68, 0.16)'
+                                : 'rgba(16, 185, 129, 0.16)',
+                            border: `1px solid ${
+                                errorMessage ? 'rgba(239, 68, 68, 0.4)' : 'rgba(16, 185, 129, 0.4)'
+                            }`,
+                            color: errorMessage ? '#fca5a5' : '#6ee7b7',
+                        }}
+                    >
+                        {errorMessage || statusMessage}
+                    </div>
+                )}
+
                 {/* LEFT: Live Poster & Interactive Guest Page Preview */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
                     <div
                         className="invite-preview-card"
                         style={{
@@ -407,12 +493,12 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                         {backdropUrl && <div className="invite-preview-scrim" />}
 
                         <div style={{ position: 'relative', zIndex: 1 }}>
-                            <div style={{ fontSize: '1.35rem', letterSpacing: '0.35rem', marginBottom: '0.5rem' }}>
+                            <div style={{ fontSize: '1.2rem', letterSpacing: '0.3rem', marginBottom: '0.35rem' }}>
                                 {previewEmojis.slice(0, 3).join(' ')}
                             </div>
                             <div
                                 style={{
-                                    fontSize: '0.72rem',
+                                    fontSize: '0.68rem',
                                     fontWeight: 700,
                                     letterSpacing: '0.18em',
                                     textTransform: 'uppercase',
@@ -423,14 +509,14 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             </div>
                         </div>
 
-                        <div style={{ position: 'relative', zIndex: 1, margin: '1rem 0' }}>
+                        <div style={{ position: 'relative', zIndex: 1 }}>
                             <h2
                                 style={{
                                     fontFamily: activeTheme.headlineFont,
-                                    fontSize: '1.9rem',
+                                    fontSize: '1.65rem',
                                     fontWeight: 800,
                                     lineHeight: 1.15,
-                                    margin: '0 0 0.75rem',
+                                    margin: '0 0 0.5rem',
                                     color: backdropUrl ? '#ffffff' : activeTheme.textPrimary,
                                 }}
                             >
@@ -438,10 +524,10 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             </h2>
                             <p
                                 style={{
-                                    fontSize: '0.86rem',
-                                    lineHeight: 1.5,
-                                    margin: '0 auto 1rem',
-                                    maxWidth: '30ch',
+                                    fontSize: '0.83rem',
+                                    lineHeight: 1.45,
+                                    margin: '0 auto 0.75rem',
+                                    maxWidth: '32ch',
                                     color: backdropUrl ? '#e2e8f0' : activeTheme.textSecondary,
                                 }}
                             >
@@ -452,22 +538,23 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 style={{
                                     display: 'inline-flex',
                                     flexDirection: 'column',
-                                    gap: '0.25rem',
-                                    padding: '0.6rem 1rem',
-                                    borderRadius: 14,
+                                    gap: '0.2rem',
+                                    padding: '0.55rem 0.9rem',
+                                    borderRadius: 13,
                                     background: backdropUrl
                                         ? 'rgba(15, 23, 42, 0.72)'
                                         : activeTheme.cardBg,
                                     border: `1px solid ${activeTheme.cardBorder}`,
-                                    fontSize: '0.8rem',
+                                    fontSize: '0.78rem',
+                                    maxWidth: '100%',
                                 }}
                             >
                                 <strong>
                                     📅 {formattedPreviewDate}
                                     {event.time ? ` • ${event.time}` : ''}
                                 </strong>
-                                {event.location && (
-                                    <span style={{ opacity: 0.88 }}>📍 {event.location}</span>
+                                {cleanVenueText && (
+                                    <span style={{ opacity: 0.9 }}>📍 {cleanVenueText}</span>
                                 )}
                                 {dressCode && (
                                     <span style={{ color: activeTheme.accent, fontWeight: 600 }}>
@@ -478,15 +565,15 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                         </div>
 
                         {/* Simulated Guest Buttons */}
-                        <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.4rem' }}>
+                        <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.35rem' }}>
                                 <span
                                     style={{
-                                        padding: '0.5rem 0.35rem',
-                                        borderRadius: 10,
+                                        padding: '0.45rem 0.3rem',
+                                        borderRadius: 9,
                                         background: activeTheme.buttonBg,
                                         color: activeTheme.buttonText,
-                                        fontSize: '0.76rem',
+                                        fontSize: '0.74rem',
                                         fontWeight: 700,
                                     }}
                                 >
@@ -494,10 +581,10 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 </span>
                                 <span
                                     style={{
-                                        padding: '0.5rem 0.35rem',
-                                        borderRadius: 10,
+                                        padding: '0.45rem 0.3rem',
+                                        borderRadius: 9,
                                         background: 'rgba(255,255,255,0.14)',
-                                        fontSize: '0.76rem',
+                                        fontSize: '0.74rem',
                                         fontWeight: 600,
                                     }}
                                 >
@@ -505,17 +592,17 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 </span>
                                 <span
                                     style={{
-                                        padding: '0.5rem 0.35rem',
-                                        borderRadius: 10,
+                                        padding: '0.45rem 0.3rem',
+                                        borderRadius: 9,
                                         background: 'rgba(255,255,255,0.1)',
-                                        fontSize: '0.76rem',
+                                        fontSize: '0.74rem',
                                         fontWeight: 600,
                                     }}
                                 >
                                     No
                                 </span>
                             </div>
-                            <div style={{ fontSize: '0.7rem', opacity: 0.8 }}>
+                            <div style={{ fontSize: '0.68rem', opacity: 0.82 }}>
                                 {[
                                     guestPerks.allowOpenRsvp && '10s Group RSVP',
                                     guestPerks.enableSongRequests && '🎵 Song Requests',
@@ -534,12 +621,12 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             onClick={handleDownloadPoster}
                             style={{
                                 flex: 1,
-                                minHeight: 42,
+                                minHeight: 40,
                                 borderRadius: 10,
                                 border: '1px solid rgba(255,255,255,0.14)',
                                 background: 'rgba(30,41,59,0.7)',
                                 color: '#e2e8f0',
-                                fontSize: '0.8rem',
+                                fontSize: '0.79rem',
                                 fontWeight: 600,
                                 cursor: 'pointer',
                                 display: 'inline-flex',
@@ -548,7 +635,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 gap: '0.4rem',
                             }}
                         >
-                            <Download size={15} /> Download Poster PNG
+                            <Download size={14} /> Download Poster PNG
                         </button>
                         {backdropUrl && (
                             <button
@@ -556,20 +643,20 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 onClick={() => setBackdropUrl(null)}
                                 title="Switch back to clean vector theme"
                                 style={{
-                                    minHeight: 42,
-                                    padding: '0 0.75rem',
+                                    minHeight: 40,
+                                    padding: '0 0.7rem',
                                     borderRadius: 10,
                                     border: '1px solid rgba(255,255,255,0.14)',
                                     background: 'rgba(30,41,59,0.7)',
                                     color: '#cbd5e1',
-                                    fontSize: '0.8rem',
+                                    fontSize: '0.78rem',
                                     cursor: 'pointer',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '0.35rem',
                                 }}
                             >
-                                <RotateCcw size={14} /> Vector
+                                <RotateCcw size={13} /> Vector
                             </button>
                         )}
                     </div>
@@ -577,40 +664,18 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
 
                 {/* RIGHT: AI Magic Controls, Theme Gallery & Guest Perks */}
                 <div className="invite-studio-controls">
-                    {(statusMessage || errorMessage) && (
-                        <div
-                            role="status"
-                            aria-live="polite"
-                            style={{
-                                padding: '0.65rem 0.9rem',
-                                borderRadius: 12,
-                                fontSize: '0.84rem',
-                                fontWeight: 600,
-                                background: errorMessage
-                                    ? 'rgba(239, 68, 68, 0.16)'
-                                    : 'rgba(16, 185, 129, 0.16)',
-                                border: `1px solid ${
-                                    errorMessage ? 'rgba(239, 68, 68, 0.4)' : 'rgba(16, 185, 129, 0.4)'
-                                }`,
-                                color: errorMessage ? '#fca5a5' : '#6ee7b7',
-                            }}
-                        >
-                            {errorMessage || statusMessage}
-                        </div>
-                    )}
-
-                    {/* 1. AI Magic Copy & Theme Styler (Free for everyone) */}
+                    {/* 1. AI Magic Copy & Theme Styler */}
                     <fieldset className="invite-fieldset">
                         <legend>1. Describe Your Vibe (AI Auto-Styles Copy &amp; Theme)</legend>
 
-                        <div style={{ marginBottom: '0.65rem' }}>
+                        <div style={{ marginBottom: '0.55rem' }}>
                             <label
                                 htmlFor={`${uid}-vibe-input`}
                                 style={{
                                     display: 'block',
-                                    fontSize: '0.8rem',
+                                    fontSize: '0.78rem',
                                     color: '#cbd5e1',
-                                    marginBottom: '0.3rem',
+                                    marginBottom: '0.25rem',
                                     fontWeight: 600,
                                 }}
                             >
@@ -623,7 +688,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 className="invite-studio-input"
                                 value={vibePrompt}
                                 onChange={(e) => setVibePrompt(e.target.value)}
-                                placeholder="e.g. Rooftop sunset spritz, Diwali gold, Kids jungle safari..."
+                                placeholder="e.g. Rooftop sunset spritz, Diwali gold, Kids safari..."
                             />
                         </div>
 
@@ -646,29 +711,29 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             })}
                         </div>
 
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem', marginTop: '0.75rem' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginTop: '0.65rem' }}>
                             <button
                                 type="button"
                                 onClick={handleMagicStyle}
                                 disabled={isStyling}
                                 style={{
-                                    flex: '1 1 200px',
-                                    minHeight: 46,
-                                    padding: '0.65rem 1rem',
-                                    borderRadius: 12,
+                                    flex: '1 1 180px',
+                                    minHeight: 44,
+                                    padding: '0.6rem 0.9rem',
+                                    borderRadius: 11,
                                     border: 'none',
                                     background: 'linear-gradient(135deg, #6366f1, #a855f7)',
                                     color: '#fff',
                                     fontWeight: 700,
-                                    fontSize: '0.88rem',
+                                    fontSize: '0.85rem',
                                     cursor: isStyling ? 'wait' : 'pointer',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    gap: '0.45rem',
+                                    gap: '0.4rem',
                                 }}
                             >
-                                <Wand2 size={17} />
+                                <Wand2 size={16} />
                                 {isStyling ? 'Styling Magic...' : '✨ Magic Style Copy & Theme (Free)'}
                             </button>
 
@@ -677,25 +742,25 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                 onClick={() => handleGenerateCustomArt(null)}
                                 disabled={isGeneratingArt}
                                 style={{
-                                    flex: '1 1 190px',
-                                    minHeight: 46,
-                                    padding: '0.65rem 0.9rem',
-                                    borderRadius: 12,
+                                    flex: '1 1 170px',
+                                    minHeight: 44,
+                                    padding: '0.6rem 0.85rem',
+                                    borderRadius: 11,
                                     border: '1px solid rgba(236, 72, 153, 0.45)',
                                     background: 'rgba(236, 72, 153, 0.14)',
                                     color: '#fbcfe8',
                                     fontWeight: 700,
-                                    fontSize: '0.84rem',
+                                    fontSize: '0.82rem',
                                     cursor: isGeneratingArt ? 'wait' : 'pointer',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     justifyContent: 'center',
-                                    gap: '0.4rem',
+                                    gap: '0.35rem',
                                 }}
                             >
-                                <ImageIcon size={16} />
+                                <ImageIcon size={15} />
                                 {isGeneratingArt
-                                    ? 'Painting AI Backdrop...'
+                                    ? 'Painting Backdrop...'
                                     : `🎨 Custom AI Art${
                                           aiArtCredits ? ` (${aiArtCredits.remaining} left)` : ''
                                       }`}
@@ -703,7 +768,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                         </div>
                     </fieldset>
 
-                    {/* 2. Instant Designer Themes ($0 unlimited) */}
+                    {/* 2. Instant Designer Themes */}
                     <fieldset className="invite-fieldset">
                         <legend>2. Designer Themes (Instant &amp; Unlimited)</legend>
                         <div className="invite-theme-grid">
@@ -721,13 +786,13 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                         aria-hidden="true"
                                         style={{
                                             width: '100%',
-                                            height: 22,
-                                            borderRadius: 7,
+                                            height: 20,
+                                            borderRadius: 6,
                                             background: t.swatch,
                                             display: 'block',
                                         }}
                                     />
-                                    <span style={{ fontSize: '0.78rem', fontWeight: 700, lineHeight: 1.15 }}>
+                                    <span style={{ fontSize: '0.76rem', fontWeight: 700, lineHeight: 1.15 }}>
                                         {t.emojis[0]} {t.name}
                                     </span>
                                 </button>
@@ -735,11 +800,11 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                         </div>
 
                         {sharedBackdrops.length > 0 && (
-                            <div style={{ marginTop: '0.75rem' }}>
-                                <div style={{ fontSize: '0.76rem', color: '#94a3b8', marginBottom: '0.4rem', fontWeight: 600 }}>
+                            <div style={{ marginTop: '0.7rem' }}>
+                                <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: '0.35rem', fontWeight: 600 }}>
                                     Trending AI Artworks (Free — 0 credits):
                                 </div>
-                                <div style={{ display: 'flex', gap: '0.5rem', overflowX: 'auto', paddingBottom: '0.25rem' }}>
+                                <div style={{ display: 'flex', gap: '0.45rem', overflowX: 'auto', paddingBottom: '0.2rem' }}>
                                     {sharedBackdrops.slice(0, 8).map((sb) => (
                                         <button
                                             key={sb.id}
@@ -747,8 +812,8 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                             onClick={() => handleGenerateCustomArt(sb.id)}
                                             title={`Apply ${sb.label}`}
                                             style={{
-                                                width: 64,
-                                                height: 76,
+                                                width: 60,
+                                                height: 72,
                                                 flexShrink: 0,
                                                 borderRadius: 10,
                                                 border:
@@ -815,16 +880,16 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                         </div>
                     </fieldset>
 
-                    {/* 4. Fine-Tune Copy (Collapsible so UI stays clean) */}
+                    {/* 4. Fine-Tune Copy */}
                     <details className="invite-fieldset" style={{ cursor: 'pointer' }}>
-                        <summary style={{ fontSize: '0.82rem', fontWeight: 700, color: '#cbd5e1' }}>
+                        <summary style={{ fontSize: '0.8rem', fontWeight: 700, color: '#cbd5e1' }}>
                             ✏️ Fine-Tune Headline, Note &amp; Dress Code
                         </summary>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem', marginTop: '0.75rem' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', marginTop: '0.7rem' }}>
                             <div>
                                 <label
                                     htmlFor={`${uid}-headline`}
-                                    style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: 4 }}
+                                    style={{ display: 'block', fontSize: '0.76rem', color: '#94a3b8', marginBottom: 4 }}
                                 >
                                     Poster Headline
                                 </label>
@@ -839,7 +904,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             <div>
                                 <label
                                     htmlFor={`${uid}-dress`}
-                                    style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: 4 }}
+                                    style={{ display: 'block', fontSize: '0.76rem', color: '#94a3b8', marginBottom: 4 }}
                                 >
                                     Dress Code / Vibe Pill (Optional)
                                 </label>
@@ -855,7 +920,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             <div>
                                 <label
                                     htmlFor={`${uid}-msg`}
-                                    style={{ display: 'block', fontSize: '0.78rem', color: '#94a3b8', marginBottom: 4 }}
+                                    style={{ display: 'block', fontSize: '0.76rem', color: '#94a3b8', marginBottom: 4 }}
                                 >
                                     Invitation Note
                                 </label>
@@ -863,7 +928,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                     id={`${uid}-msg`}
                                     rows={3}
                                     className="invite-studio-input"
-                                    style={{ minHeight: 76, resize: 'vertical' }}
+                                    style={{ minHeight: 72, resize: 'vertical' }}
                                     value={message}
                                     onChange={(e) => setMessage(e.target.value)}
                                 />
@@ -873,73 +938,74 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                 </div>
             </div>
 
-            {/* Footer Action Bar */}
+            {/* Compact Single-Row Mobile Footer Bar */}
             <div className="invite-studio-footer">
                 <button
                     type="button"
                     onClick={handleSaveOnly}
                     disabled={isSaving}
                     style={{
-                        minHeight: 46,
-                        padding: '0.65rem 1rem',
-                        borderRadius: 12,
+                        minHeight: 42,
+                        padding: '0.5rem 0.75rem',
+                        borderRadius: 11,
                         border: '1px solid rgba(255,255,255,0.16)',
                         background: 'rgba(30,41,59,0.85)',
                         color: '#e2e8f0',
                         fontWeight: 600,
-                        fontSize: '0.86rem',
+                        fontSize: '0.8rem',
                         cursor: 'pointer',
+                        whiteSpace: 'nowrap',
                     }}
                 >
                     {isSaving ? 'Saving...' : 'Save Design'}
                 </button>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
-                    <button
-                        type="button"
-                        onClick={handleCopyGroupLink}
-                        disabled={isSaving}
-                        style={{
-                            minHeight: 46,
-                            padding: '0.65rem 1rem',
-                            borderRadius: 12,
-                            border: '1px solid rgba(99, 102, 241, 0.45)',
-                            background: 'rgba(99, 102, 241, 0.16)',
-                            color: '#c7d2fe',
-                            fontWeight: 700,
-                            fontSize: '0.86rem',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.4rem',
-                        }}
-                    >
-                        {copiedLink ? <CheckCircle2 size={17} color="#34d399" /> : <Copy size={17} />}
-                        {copiedLink ? 'Copied Group Link!' : 'Copy Group Link'}
-                    </button>
+                <button
+                    type="button"
+                    onClick={handleCopyGroupLink}
+                    style={{
+                        minHeight: 42,
+                        padding: '0.5rem 0.75rem',
+                        borderRadius: 11,
+                        border: '1px solid rgba(99, 102, 241, 0.45)',
+                        background: 'rgba(99, 102, 241, 0.18)',
+                        color: '#c7d2fe',
+                        fontWeight: 700,
+                        fontSize: '0.8rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '0.35rem',
+                        whiteSpace: 'nowrap',
+                    }}
+                >
+                    {copiedLink ? <CheckCircle2 size={15} color="#34d399" /> : <Copy size={15} />}
+                    {copiedLink ? 'Copied!' : 'Copy Group Link'}
+                </button>
 
-                    <button
-                        type="button"
-                        onClick={handleShareWhatsAppGroup}
-                        disabled={isSaving}
-                        style={{
-                            minHeight: 46,
-                            padding: '0.65rem 1.15rem',
-                            borderRadius: 12,
-                            border: 'none',
-                            background: '#25D366',
-                            color: '#052e16',
-                            fontWeight: 800,
-                            fontSize: '0.88rem',
-                            cursor: 'pointer',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '0.45rem',
-                        }}
-                    >
-                        <Share2 size={17} /> Share Invite on WhatsApp
-                    </button>
-                </div>
+                <button
+                    type="button"
+                    onClick={handleShareWhatsAppGroup}
+                    style={{
+                        minHeight: 42,
+                        padding: '0.5rem 0.85rem',
+                        borderRadius: 11,
+                        border: 'none',
+                        background: '#25D366',
+                        color: '#052e16',
+                        fontWeight: 800,
+                        fontSize: '0.81rem',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '0.35rem',
+                        whiteSpace: 'nowrap',
+                    }}
+                >
+                    <Share2 size={15} /> Share on WhatsApp
+                </button>
             </div>
         </dialog>
     );
