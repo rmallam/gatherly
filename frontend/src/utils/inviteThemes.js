@@ -242,16 +242,12 @@ export function getPublicAppBaseUrl() {
     if (import.meta.env.VITE_APP_URL) {
         return import.meta.env.VITE_APP_URL.replace(/\/$/, '');
     }
-    if (typeof window !== 'undefined' && window.location?.origin) {
-        const origin = window.location.origin;
-        const isCapacitorOrLocal =
-            origin.includes('capacitor://') ||
-            origin.includes('ionic://') ||
-            origin === 'https://localhost' ||
-            origin === 'http://localhost';
-        if (!isCapacitorOrLocal) {
-            return origin;
-        }
+    if (
+        import.meta.env.MODE === 'development' &&
+        typeof window !== 'undefined' &&
+        /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(window.location?.origin || '')
+    ) {
+        return window.location.origin;
     }
     return 'https://events.hosteze.app';
 }

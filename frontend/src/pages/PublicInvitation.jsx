@@ -44,7 +44,11 @@ function getVenue(event) {
     if (!event) return null;
     const v = event.venue || event.data?.venue || null;
     const name = (v?.name || '').trim();
-    const address = (v?.address || event.location || '').trim();
+    const rawAddress = (v?.address || event.location || '').trim();
+    const parts = rawAddress.split(',').map((p) => p.trim()).filter(Boolean);
+    const address = parts
+        .filter((part, idx) => idx === 0 || part.toLowerCase() !== parts[idx - 1].toLowerCase())
+        .join(', ');
     if (!name && !address) return null;
     if (name && address.toLowerCase().startsWith(name.toLowerCase())) return { name: '', address };
     return { name, address };

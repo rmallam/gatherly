@@ -23,15 +23,18 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- Deep link intent filter for password reset and other app links -->
+            <!-- Deep link intent filter for host app routes (public /invite/* links stay in mobile browser for instant Web RSVP) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" 
-                      android:host="events.hosteze.app" />
-                <data android:scheme="https" 
-                      android:host="gatherly-backend-3vmv.onrender.com" />
+                <data android:scheme="https" android:host="events.hosteze.app" android:pathPrefix="/event/" />
+                <data android:scheme="https" android:host="events.hosteze.app" android:pathPrefix="/scanner" />
+                <data android:scheme="https" android:host="events.hosteze.app" android:pathPrefix="/reset-password" />
+                <data android:scheme="https" android:host="events.hosteze.app" android:pathPrefix="/pro" />
+                <data android:scheme="https" android:host="gatherly-backend-3vmv.onrender.com" android:pathPrefix="/event/" />
+                <data android:scheme="https" android:host="gatherly-backend-3vmv.onrender.com" android:pathPrefix="/scanner" />
+                <data android:scheme="https" android:host="gatherly-backend-3vmv.onrender.com" android:pathPrefix="/reset-password" />
             </intent-filter>
 
             <!-- Custom URL scheme for guaranteed app opening -->

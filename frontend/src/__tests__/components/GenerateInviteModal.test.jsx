@@ -146,7 +146,66 @@ describe('GenerateInviteModal (Host AI Invite Studio)', () => {
         expect(screen.queryByText(/42 Example St, 42 Example St/i)).not.toBeInTheDocument();
 
         fireEvent.click(screen.getByRole('button', { name: /Copy Group Link/i }));
-        expect(writeTextMock).toHaveBeenCalledWith(expect.stringContaining('/invite/evt-101'));
+        expect(writeTextMock).toHaveBeenCalledWith('https://events.hosteze.app/invite/evt-101');
         expect(await screen.findByText(/Group RSVP link copied!/i)).toBeInTheDocument();
+    });
+
+    it('shares BOTH the rendered Poster PNG image file and the RSVP link via Web Share API on mobile', async () => {
+        // Mock minimal 2D canvas context in jsdom so synchronous poster rendering produces a PNG File
+        const fakePngDataUrl =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+        const getContextSpy = vi
+            .spyOn(HTMLCanvasElement.prototype, 'getContext')
+            .mockReturnValue({
+                createLinearGradient: () => ({ addColorStop: () => {} }),
+                createRadialGradient: () => ({ addColorStop: () => {} }),
+                fillRect: () => {},
+                beginPath: () => {},
+                moveTo: () => {},
+                arcTo: () => {},
+                closePath: () => {},
+                stroke: () => {},
+                fill: () => {},
+                fillText: () => {},
+                measureText: (txt) => ({ width: String(txt).length * 10 }),
+            });
+        const toDataUrlSpy = vi
+            .spyOn(HTMLCanvasElement.prototype, 'toDataURL')
+            .mockReturnValue(fakePngDataUrl);
+
+        const shareMock = vi.fn().mockResolvedValue(undefined);
+        const canShareMock = vi.fn().mockReturnValue(true);
+        Object.assign(navigator, {
+            share: shareMock,
+            canShare: canShareMock,
+        });
+
+        render(
+            <GenerateInviteModal
+                isOpen={true}
+                onClose={vi.fn()}
+                event={sampleEvent}
+                onInviteGenerated={vi.fn()}
+            />
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Share on WhatsApp/i }));
+
+        await waitFor(() => {
+            expect(canShareMock).toHaveBeenCalled();
+            expect(shareMock).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    files: [expect.any(File)],
+                    text: expect.stringContaining('https://events.hosteze.app/invite/evt-101'),
+                })
+            );
+        });
+
+        const sharedFile = shareMock.mock.calls[0][0].files[0];
+        expect(sharedFile.type).toBe('image/png');
+        expect(sharedFile.name).toMatch(/\.png$/);
+
+        getContextSpy.mockRestore();
+        toDataUrlSpy.mockRestore();
     });
 });

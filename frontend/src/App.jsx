@@ -85,34 +85,41 @@ function DeepLinkHandler() {
     useEffect(() => {
         let urlOpenHandler;
 
-        // Handle app URL when app is opened from a deep link
-        const setupListener = async () => {
-            urlOpenHandler = await CapacitorApp.addListener('appUrlOpen', (data) => {
-                console.log('App opened with URL:', data.url);
-
-                try {
-                    // Handle both https:// and hosteze:// schemes
-                    let path, search;
-
-                    if (data.url.startsWith('hosteze://')) {
-                        // Custom scheme: hosteze://reset-password?token=abc123
-                        const urlWithoutScheme = data.url.replace('hosteze://', '');
-                        const [pathPart, queryPart] = urlWithoutScheme.split('?');
-                        path = '/' + pathPart;
-                        search = queryPart ? '?' + queryPart : '';
-                    } else {
-                        // HTTPS scheme: https://events.hosteze.app/reset-password?token=abc123
-                        const url = new URL(data.url);
-                        path = url.pathname;
-                        search = url.search;
-                    }
-
-                    console.log('Navigating to:', path + search);
-                    // Navigate to the path with query parameters
-                    navigate(path + search);
-                } catch (error) {
-                    console.error('Error parsing deep link:', error);
+        const navigateToIncomingUrl = (rawUrl) => {
+            if (!rawUrl) return;
+            try {
+                let path, search;
+                if (rawUrl.startsWith('hosteze://')) {
+                    const urlWithoutScheme = rawUrl.replace('hosteze://', '');
+                    const [pathPart, queryPart] = urlWithoutScheme.split('?');
+                    path = '/' + pathPart.replace(/^\/+/, '');
+                    search = queryPart ? '?' + queryPart : '';
+                } else {
+                    const url = new URL(rawUrl);
+                    path = url.pathname;
+                    search = url.search;
                 }
+                if (path && path !== '/') {
+                    navigate(path + search, { replace: true });
+                }
+            } catch (error) {
+                console.error('Error parsing deep link:', error);
+            }
+        };
+
+        const setupListener = async () => {
+            // Handle cold-start launch URL on Android/iOS
+            try {
+                const launch = await CapacitorApp.getLaunchUrl();
+                if (launch?.url) {
+                    navigateToIncomingUrl(launch.url);
+                }
+            } catch {
+                // Ignore on web where getLaunchUrl is a no-op
+            }
+
+            urlOpenHandler = await CapacitorApp.addListener('appUrlOpen', (data) => {
+                navigateToIncomingUrl(data?.url);
             });
         };
 
@@ -126,6 +133,53 @@ function DeepLinkHandler() {
     }, [navigate]);
 
     return null;
+}
+
+// Catch-all route: auto-recovers misspelled invite URLs (e.g. /invithe/<id>, /invites/<id>)
+// and avoids ever showing a blank screen on unknown paths.
+function SmartNotFoundRoute() {
+    const location = useLocation();
+    const inviteMatch = location.pathname.match(
+        /^\/(?:invit[a-z]*|i)\/([0-9a-fA-F-]{8,})(?:\/)?$/
+    );
+    if (inviteMatch) {
+        return <Navigate to={`/invite/${inviteMatch[1]}${location.search || ''}`} replace />;
+    }
+    return (
+        <div
+            style={{
+                minHeight: '100vh',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '2rem',
+                textAlign: 'center',
+                background: '#0f172a',
+                color: '#f8fafc',
+            }}
+        >
+            <h1 style={{ fontSize: '1.5rem', fontWeight: 800, marginBottom: '0.5rem' }}>
+                Page Not Found
+            </h1>
+            <p style={{ color: '#94a3b8', marginBottom: '1.25rem', maxWidth: 360 }}>
+                Check the link you opened, or head to HostEze Home.
+            </p>
+            <a
+                href="/"
+                style={{
+                    padding: '0.7rem 1.3rem',
+                    borderRadius: 12,
+                    background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                    color: '#fff',
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                }}
+            >
+                Go to HostEze
+            </a>
+        </div>
+    );
 }
 
 function App() {
@@ -151,6 +205,8 @@ function App() {
                             <Route path="/privacy-policy" element={<PrivacyPolicy />} />
                             <Route path="/rsvp/:eventId/:guestId" element={<RSVP />} />
                             <Route path="/invite/:id" element={<PublicInvitation />} />
+                            <Route path="/invites/:id" element={<PublicInvitation />} />
+                            <Route path="/i/:id" element={<PublicInvitation />} />
 
                             {/* Protected routes */}
                             <Route path="/" element={
@@ -225,6 +281,7 @@ function App() {
                                     </Layout>
                                 </ProtectedRoute>
                             } />
+                            <Route path="*" element={<SmartNotFoundRoute />} />
                         </Routes>
                         </Suspense>
                     </BrowserRouter>

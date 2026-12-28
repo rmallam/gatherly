@@ -11,8 +11,6 @@ import {
     Share2,
     RotateCcw,
 } from 'lucide-react';
-import { Capacitor } from '@capacitor/core';
-import { Share } from '@capacitor/share';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
 import API_URL from '../config/api';
@@ -20,9 +18,13 @@ import {
     INVITE_THEMES,
     getInviteTheme,
     getGroupInviteUrl,
-    buildCleanWhatsAppInviteText,
     formatCleanVenueLine,
 } from '../utils/inviteThemes';
+import {
+    preloadBackdropImage,
+    renderInvitePosterSync,
+    shareInvitePosterAndLink,
+} from '../utils/invitePosterShare';
 import './GenerateInviteModal.css';
 
 const TONE_OPTIONS = ['Casual', 'Fun', 'Formal', 'Humorous'];
@@ -150,6 +152,23 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
             cancelled = true;
         };
     }, [isOpen, token]);
+
+    const backdropImgRef = useRef(null);
+    useEffect(() => {
+        if (!backdropUrl) {
+            backdropImgRef.current = null;
+            return;
+        }
+        let cancelled = false;
+        preloadBackdropImage(backdropUrl).then((img) => {
+            if (!cancelled) {
+                backdropImgRef.current = img;
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [backdropUrl]);
 
     if (!event) return null;
 
@@ -312,51 +331,48 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         persistDesign({ silent: true });
     };
 
-    // Execute WhatsApp / Native Share immediately inside the user tap gesture so mobile browsers never block it
+    // Shares BOTH the 900x1200 Poster Image AND the RSVP message + link synchronously inside the tap gesture
     const handleShareWhatsAppGroup = async () => {
         setErrorMessage('');
         const currentDesign = buildCurrentDesignPayload();
         const eventWithDesign = { ...event, inviteDesign: currentDesign };
-        const text = buildCleanWhatsAppInviteText(eventWithDesign, groupInviteUrl);
+        const prebuiltPoster = renderInvitePosterSync(eventWithDesign, backdropImgRef.current);
 
-        // Save latest tweaks in parallel without delaying the share gesture
+        // Save latest tweaks silently in parallel so transient user-gesture activation is never lost
         persistDesign({ silent: true });
 
-        if (Capacitor.isNativePlatform()) {
-            try {
-                await Share.share({
-                    title: currentDesign.headline || event.title,
-                    text,
-                    dialogTitle: 'Share Event Invitation',
-                });
-                return;
-            } catch (err) {
-                if (err?.message?.toLowerCase().includes('cancel')) return;
-            }
+        const result = await shareInvitePosterAndLink({
+            event: eventWithDesign,
+            inviteUrl: groupInviteUrl,
+            prebuiltPoster,
+        });
+        if (result.mode === 'desktop-download-and-wa') {
+            setStatusMessage('📥 Poster PNG downloaded & WhatsApp opened — attach the poster image to your message!');
         }
-
-        const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
-        const link = document.createElement('a');
-        link.href = waUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
     };
 
     const handleDownloadPoster = async () => {
         setErrorMessage('');
-        await persistDesign({ silent: true });
-        const posterUrl = `${API_URL}/public/events/${event.id}/poster.png?download=1&v=${Date.now()}`;
+        const currentDesign = buildCurrentDesignPayload();
+        const eventWithDesign = { ...event, inviteDesign: currentDesign };
+        const localPoster = renderInvitePosterSync(eventWithDesign, backdropImgRef.current);
+
+        persistDesign({ silent: true });
+
         const link = document.createElement('a');
-        link.href = posterUrl;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        link.download = 'hosteze-invite-poster.png';
+        if (localPoster?.dataUrl) {
+            link.href = localPoster.dataUrl;
+            link.download = localPoster.filename || 'hosteze-invite-poster.png';
+        } else {
+            link.href = `${API_URL}/public/events/${event.id}/poster.png?download=1&v=${Date.now()}`;
+            link.target = '_blank';
+            link.rel = 'noopener noreferrer';
+            link.download = 'hosteze-invite-poster.png';
+        }
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        setStatusMessage('📥 Invite poster PNG downloaded!');
     };
 
     const formattedPreviewDate = event.date

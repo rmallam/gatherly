@@ -11,6 +11,7 @@ import { exportAllGuests, exportCheckedInGuests, downloadCSV } from '../utils/cs
 import { UserPlus, QrCode, Search, CheckCircle2, ArrowLeft, Users, Upload, Smartphone, Download, Share2, Plus, X, MessageCircle, Trash2, Wand2, Copy } from 'lucide-react';
 import GenerateInviteModal from '../components/GenerateInviteModal';
 import { getGroupInviteUrl, getPersonalInviteUrl, buildCleanWhatsAppInviteText } from '../utils/inviteThemes';
+import { shareInvitePosterAndLink } from '../utils/invitePosterShare';
 import CategoryTourWrapper from '../components/tours/CategoryTourWrapper';
 import { useBackButton } from '../hooks/useBackButton';
 import { Share } from '@capacitor/share';
@@ -233,34 +234,29 @@ const EventDetails = () => {
         }
     };
 
-    // WhatsApp-specific invite
+    // WhatsApp-specific invite (shares Poster Image + Personalized RSVP Link on mobile/native)
     const handleWhatsAppInvite = async (guest) => {
         if (invitingGuest) return;
 
         try {
             setInvitingGuest(guest.id);
 
-            if (!guest.phone) {
-                alert('No phone number for this guest!');
-                return;
-            }
-
             const guestQRUrl = getPersonalInviteUrl(id, guest.id);
-            const isImage = typeof customInviteText === 'string' && customInviteText.startsWith('data:image');
+            const isLegacyImage = typeof customInviteText === 'string' && customInviteText.startsWith('data:image');
 
-            if (isImage) {
+            if (isLegacyImage) {
                 await shareImageInvite(guest, guestQRUrl);
                 setSharedGuestId(guest.id);
                 setTimeout(() => setSharedGuestId(null), 2000);
                 return;
             }
 
-            const inviteText = buildCleanWhatsAppInviteText(event, guestQRUrl, guest.name);
-
-            const cleanPhone = (guest.phone || '').replace(/\D/g, '');
-            const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(inviteText)}`;
-
-            window.open(whatsappUrl, '_blank');
+            await shareInvitePosterAndLink({
+                event,
+                inviteUrl: guestQRUrl,
+                guestName: guest.name,
+                phone: guest.phone || '',
+            });
 
             setSharedGuestId(guest.id);
             setTimeout(() => setSharedGuestId(null), 2000);
@@ -334,7 +330,7 @@ const EventDetails = () => {
         }
     };
 
-    // Generic share dialog
+    // Generic share dialog (shares Poster Image + Personalized RSVP Link)
     const handleInviteGuest = async (guest) => {
         if (invitingGuest) return;
 
@@ -342,39 +338,24 @@ const EventDetails = () => {
             setInvitingGuest(guest.id);
 
             const guestQRUrl = getPersonalInviteUrl(id, guest.id);
-            const isImage = typeof customInviteText === 'string' && customInviteText.startsWith('data:image');
+            const isLegacyImage = typeof customInviteText === 'string' && customInviteText.startsWith('data:image');
 
-            if (isImage) {
+            if (isLegacyImage) {
                 await shareImageInvite(guest, guestQRUrl);
                 setSharedGuestId(guest.id);
                 setTimeout(() => setSharedGuestId(null), 2000);
                 return;
             }
 
-            const inviteText = buildCleanWhatsAppInviteText(event, guestQRUrl, guest.name);
+            await shareInvitePosterAndLink({
+                event,
+                inviteUrl: guestQRUrl,
+                guestName: guest.name,
+                phone: guest.phone || '',
+            });
 
-            try {
-                await Share.share({
-                    title: `Invitation to ${event.title}`,
-                    text: inviteText,
-                    dialogTitle: `Invite ${guest.name}`
-                });
-
-                setSharedGuestId(guest.id);
-                setTimeout(() => setSharedGuestId(null), 2000);
-            } catch (shareErr) {
-                if (shareErr.message && !shareErr.message.includes('canceled') && !shareErr.message.includes('cancelled')) {
-                    console.error('Share failed:', shareErr);
-
-                    try {
-                        await navigator.clipboard.writeText(inviteText);
-                        alert('Share failed. Invitation copied to clipboard instead!');
-                    } catch (clipErr) {
-                        console.error('Clipboard fallback failed:', clipErr);
-                        alert('Failed to share invitation. Please try again.');
-                    }
-                }
-            }
+            setSharedGuestId(guest.id);
+            setTimeout(() => setSharedGuestId(null), 2000);
         } catch (err) {
             console.error('Error inviting guest:', err);
             alert(`Failed to send invitation: ${err.message}`);

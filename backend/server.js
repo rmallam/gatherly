@@ -1083,6 +1083,17 @@ app.get('/reset-password', (req, res) => {
     `);
 });
 
+// Redirect common invite route aliases or typos (e.g. /invithe/:id, /invites/:id, /i/:id) to /invite/:id
+app.get(/^\/(invit[a-z]+|i)\/([0-9a-fA-F-]{8,})\/?$/, (req, res, next) => {
+    const prefix = req.params[0];
+    if (prefix === 'invite') {
+        return next();
+    }
+    const eventId = req.params[1];
+    const qs = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+    return res.redirect(302, `/invite/${encodeURIComponent(eventId)}${qs}`);
+});
+
 // OpenGraph tag interceptor (Serve index.html with rich dynamic OG poster tags)
 app.get('/invite/:id', async (req, res, next) => {
     try {
@@ -1127,7 +1138,14 @@ app.get('/invite/:id', async (req, res, next) => {
                   day: 'numeric',
               })
             : null;
-        const detailsPrefix = [dateSnippet, event.location].filter(Boolean).join(' • ');
+        const cleanLocation = event.location
+            ? event.location
+                  .split(',')
+                  .map((p) => p.trim())
+                  .filter((p, i, arr) => p && (i === 0 || p.toLowerCase() !== arr[i - 1].toLowerCase()))
+                  .join(', ')
+            : null;
+        const detailsPrefix = [dateSnippet, cleanLocation].filter(Boolean).join(' • ');
         const title = `✨ ${design.headline || event.title || "You're Invited!"}`;
         const description = [
             detailsPrefix,
@@ -1137,19 +1155,26 @@ app.get('/invite/:id', async (req, res, next) => {
             .join(' — ')
             .slice(0, 220);
 
-        const hasHttpsCover =
-            typeof event.cover_image_url === 'string' && /^https?:\/\//.test(event.cover_image_url);
-        const versionParam = design.updatedAt ? `?v=${encodeURIComponent(design.updatedAt)}` : '';
-        const imageUrl = hasHttpsCover
+        const versionParam = design.updatedAt
+            ? `?v=${encodeURIComponent(design.updatedAt)}`
+            : '?v=1';
+        const isExternalCover =
+            typeof event.cover_image_url === 'string' &&
+            /^https?:\/\//.test(event.cover_image_url) &&
+            !event.cover_image_url.includes('/og-card.png');
+        const imageUrl = isExternalCover
             ? event.cover_image_url
             : `${origin}/api/public/events/${encodeURIComponent(eventId)}/og-card.png${versionParam}`;
         const url = `${origin}/invite/${encodeURIComponent(eventId)}`;
 
         const metaTags = [
             ['property', 'og:type', 'website'],
+            ['property', 'og:site_name', 'HostEze'],
             ['property', 'og:title', title],
             ['property', 'og:description', description],
             ['property', 'og:image', imageUrl],
+            ['property', 'og:image:secure_url', imageUrl],
+            ['property', 'og:image:type', 'image/png'],
             ['property', 'og:image:width', '1200'],
             ['property', 'og:image:height', '630'],
             ['property', 'og:url', url],

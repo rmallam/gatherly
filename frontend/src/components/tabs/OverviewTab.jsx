@@ -6,7 +6,8 @@ import { useApp } from '../../context/AppContext';
 import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
 import GenerateInviteModal from '../GenerateInviteModal';
-import { getInviteTheme, getGroupInviteUrl, buildCleanWhatsAppInviteText } from '../../utils/inviteThemes';
+import { getInviteTheme, getGroupInviteUrl } from '../../utils/inviteThemes';
+import { shareInvitePosterAndLink } from '../../utils/invitePosterShare';
 import CategoryTourWrapper from '../tours/CategoryTourWrapper';
 import { formatCurrency } from '../../utils/currencyUtils';
 import '../../pages/EventTabs.css';
@@ -465,8 +466,10 @@ const OverviewTab = ({ event, onTabChange }) => {
                             <button
                                 type="button"
                                 onClick={() => {
-                                    const text = buildCleanWhatsAppInviteText(event, groupUrl);
-                                    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+                                    shareInvitePosterAndLink({
+                                        event,
+                                        inviteUrl: groupUrl,
+                                    });
                                 }}
                                 style={{
                                     minHeight: 40,
