@@ -1,149 +1,182 @@
-import React, { useState, useEffect } from 'react';
-import { Users, UserCheck, TrendingUp } from 'lucide-react';
+import React, { useMemo } from 'react';
+import { TrendingUp } from 'lucide-react';
 
-const AttendanceStatsWidget = ({ guests }) => {
-    const [stats, setStats] = useState({
-        totalInvited: 0,
-        totalExpected: 0,
-        guestsCheckedIn: 0,
-        totalCheckedIn: 0,
-        rsvpYes: 0
-    });
+const AttendanceStatsWidget = ({ guests = [] }) => {
+    const stats = useMemo(() => {
+        const valid = (guests || []).filter(Boolean);
+        const goingGuests = valid.filter((g) => g.rsvp_status === 'going' || g.rsvp === true);
+        const maybeGuests = valid.filter((g) => g.rsvp_status === 'maybe');
+        const checkedIn = valid.filter((g) => g.attended);
 
-    useEffect(() => {
-        if (!guests || guests.length === 0) return;
+        const goingHeadcount = goingGuests.reduce(
+            (sum, g) => sum + Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1),
+            0
+        );
+        const maybeHeadcount = maybeGuests.reduce(
+            (sum, g) => sum + Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1),
+            0
+        );
+        const totalCheckedIn = checkedIn.reduce(
+            (sum, g) =>
+                sum +
+                Math.max(
+                    1,
+                    parseInt(g.actual_party_size || g.expected_party_size || 1, 10) || 1
+                ),
+            0
+        );
 
-        const totalInvited = guests.length;
-        const totalExpected = guests.reduce((sum, g) => sum + (g.expected_party_size || 1), 0);
-        const guestsCheckedIn = guests.filter(g => g.attended).length;
-        const totalCheckedIn = guests
-            .filter(g => g.attended)
-            .reduce((sum, g) => sum + (g.actual_party_size || 1), 0);
-        const rsvpYes = guests.filter(g => g.rsvp === true).length;
-
-        setStats({
-            totalInvited,
-            totalExpected,
-            guestsCheckedIn,
+        return {
+            totalInvited: valid.length,
+            goingRsvps: goingGuests.length,
+            goingHeadcount,
+            maybeHeadcount,
             totalCheckedIn,
-            rsvpYes
-        });
+        };
     }, [guests]);
 
-    const attendanceRate = stats.totalExpected > 0
-        ? Math.round((stats.totalCheckedIn / stats.totalExpected) * 100)
-        : 0;
-
     return (
-        <div style={{
-            background: 'var(--bg-card)',
-            borderRadius: 'var(--radius-lg)',
-            padding: '1.5rem',
-            marginBottom: '1.5rem',
-            border: '1px solid var(--border)'
-        }}>
-            <h3 style={{
-                fontSize: '1rem',
-                fontWeight: 600,
-                marginBottom: '1rem',
-                color: 'var(--text-primary)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem'
-            }}>
+        <div
+            style={{
+                background: 'var(--bg-card)',
+                borderRadius: 'var(--radius-lg)',
+                padding: '1.25rem',
+                marginBottom: '1.25rem',
+                border: '1px solid var(--border)',
+            }}
+        >
+            <h3
+                style={{
+                    fontSize: '0.96rem',
+                    fontWeight: 700,
+                    marginBottom: '0.95rem',
+                    color: 'var(--text-primary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.5rem',
+                }}
+            >
                 <TrendingUp size={18} style={{ color: 'var(--primary)' }} />
-                Attendance Overview
+                True Headcount &amp; Door Check-In
             </h3>
 
-            <div style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
-                gap: '1rem'
-            }}>
-                {/* Invited */}
-                <div style={{ textAlign: 'center' }}>
-                    <div style={{
-                        fontSize: '2rem',
-                        fontWeight: 700,
-                        color: 'var(--text-primary)',
-                        marginBottom: '0.25rem'
-                    }}>
-                        {stats.totalInvited}
+            <div
+                style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: '0.85rem',
+                }}
+            >
+                {/* Total People Going (Adults + Kids / +1s) */}
+                <div
+                    style={{
+                        padding: '0.75rem',
+                        borderRadius: 12,
+                        background: 'rgba(16, 185, 129, 0.1)',
+                        border: '1px solid rgba(16, 185, 129, 0.25)',
+                        textAlign: 'center',
+                    }}
+                >
+                    <div
+                        style={{
+                            fontSize: '1.85rem',
+                            fontWeight: 800,
+                            color: '#10b981',
+                            lineHeight: 1.1,
+                        }}
+                    >
+                        {stats.goingHeadcount}
                     </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        Guests Invited
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3 }}>
+                        People Going
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                        across {stats.goingRsvps} {stats.goingRsvps === 1 ? 'RSVP' : 'RSVPs'}
                     </div>
                 </div>
 
-                {/* Expected (with +1s) */}
-                <div style={{ textAlign: 'center' }}>
-                    <div style={{
-                        fontSize: '2rem',
-                        fontWeight: 700,
-                        color: '#3b82f6',
-                        marginBottom: '0.25rem'
-                    }}>
-                        {stats.totalExpected}
+                {/* Maybe Headcount */}
+                <div
+                    style={{
+                        padding: '0.75rem',
+                        borderRadius: 12,
+                        background: 'rgba(245, 158, 11, 0.08)',
+                        border: '1px solid rgba(245, 158, 11, 0.22)',
+                        textAlign: 'center',
+                    }}
+                >
+                    <div
+                        style={{
+                            fontSize: '1.85rem',
+                            fontWeight: 800,
+                            color: '#f59e0b',
+                            lineHeight: 1.1,
+                        }}
+                    >
+                        {stats.maybeHeadcount}
                     </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        Expected (with +1s)
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3 }}>
+                        Maybe (Headcount)
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                        including +1s
                     </div>
                 </div>
 
-                {/* Checked In */}
-                <div style={{ textAlign: 'center' }}>
-                    <div style={{
-                        fontSize: '2rem',
-                        fontWeight: 700,
-                        color: '#10b981',
-                        marginBottom: '0.25rem'
-                    }}>
+                {/* Checked In at Door */}
+                <div
+                    style={{
+                        padding: '0.75rem',
+                        borderRadius: 12,
+                        background: 'rgba(56, 189, 248, 0.09)',
+                        border: '1px solid rgba(56, 189, 248, 0.22)',
+                        textAlign: 'center',
+                    }}
+                >
+                    <div
+                        style={{
+                            fontSize: '1.85rem',
+                            fontWeight: 800,
+                            color: '#38bdf8',
+                            lineHeight: 1.1,
+                        }}
+                    >
                         {stats.totalCheckedIn}
                     </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3 }}>
                         Checked In
                     </div>
-                </div>
-
-                {/* Attendance Rate */}
-                <div style={{ textAlign: 'center' }}>
-                    <div style={{
-                        fontSize: '2rem',
-                        fontWeight: 700,
-                        color: attendanceRate >= 80 ? '#10b981' : attendanceRate >= 50 ? '#f59e0b' : '#ef4444',
-                        marginBottom: '0.25rem'
-                    }}>
-                        {attendanceRate}%
-                    </div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        Attendance Rate
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                        scanned at door
                     </div>
                 </div>
-            </div>
 
-            {/* Progress Bar */}
-            <div style={{ marginTop: '1rem' }}>
-                <div style={{
-                    height: '8px',
-                    background: 'var(--bg-secondary)',
-                    borderRadius: '999px',
-                    overflow: 'hidden'
-                }}>
-                    <div style={{
-                        height: '100%',
-                        width: `${Math.min(attendanceRate, 100)}%`,
-                        background: attendanceRate >= 80 ? '#10b981' : attendanceRate >= 50 ? '#f59e0b' : '#ef4444',
-                        transition: 'width 0.3s ease',
-                        borderRadius: '999px'
-                    }} />
-                </div>
-                <div style={{
-                    fontSize: '0.75rem',
-                    color: 'var(--text-tertiary)',
-                    marginTop: '0.5rem',
-                    textAlign: 'center'
-                }}>
-                    {stats.guestsCheckedIn} of {stats.totalInvited} guests checked in • {stats.totalCheckedIn} total people
+                {/* Total Guest Rows / Links */}
+                <div
+                    style={{
+                        padding: '0.75rem',
+                        borderRadius: 12,
+                        background: 'rgba(255, 255, 255, 0.04)',
+                        border: '1px solid rgba(255, 255, 255, 0.1)',
+                        textAlign: 'center',
+                    }}
+                >
+                    <div
+                        style={{
+                            fontSize: '1.85rem',
+                            fontWeight: 800,
+                            color: 'var(--text-primary)',
+                            lineHeight: 1.1,
+                        }}
+                    >
+                        {stats.totalInvited}
+                    </div>
+                    <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3 }}>
+                        Guest Entries
+                    </div>
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                        invited / self-RSVP
+                    </div>
                 </div>
             </div>
         </div>

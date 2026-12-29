@@ -10,9 +10,10 @@
  */
 export const compressImage = (file, options = {}) => {
     const {
-        maxWidth = 1920,
-        maxHeight = 1920,
-        quality = 0.8
+        maxWidth = 1400,
+        maxHeight = 1400,
+        quality = 0.78,
+        preferWebp = true,
     } = options;
 
     return new Promise((resolve, reject) => {
@@ -45,9 +46,16 @@ export const compressImage = (file, options = {}) => {
                 const ctx = canvas.getContext('2d');
                 ctx.drawImage(img, 0, 0, width, height);
 
-                // Compress to JPEG
-                const compressedBase64 = canvas.toDataURL('image/jpeg', quality);
-                resolve(compressedBase64);
+                if (preferWebp) {
+                    const webpData = canvas.toDataURL('image/webp', quality);
+                    if (webpData.startsWith('data:image/webp')) {
+                        resolve(webpData);
+                        return;
+                    }
+                }
+
+                const jpegData = canvas.toDataURL('image/jpeg', quality);
+                resolve(jpegData);
             };
             img.onerror = (error) => reject(error);
         };

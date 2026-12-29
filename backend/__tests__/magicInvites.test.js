@@ -86,6 +86,17 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
                 created_by UUID,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE event_party_photos (
+                id UUID PRIMARY KEY,
+                event_id UUID NOT NULL,
+                guest_id UUID,
+                uploader_name VARCHAR(120) NOT NULL,
+                uploader_role VARCHAR(20) DEFAULT 'guest',
+                image_url TEXT NOT NULL,
+                cloudinary_public_id VARCHAR(255),
+                caption VARCHAR(200),
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
         `);
 
         freeUserId = uuidv4();
@@ -291,5 +302,54 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
             .send({ inviteDesign: { themeId: 'tropical-fiesta', headline: 'Co-Org Fiesta' } });
         expect(coOrgSave.status).toBe(200);
         expect(coOrgSave.body.inviteDesign.headline).toBe('Co-Org Fiesta');
+    });
+
+    it('supports zero-login Shared Party Photo Drop for confirmed guests, blocks un-RSVPd strangers, and lets host moderate', async () => {
+        const tinyWebp =
+            'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+
+        // 1. Un-RSVP'd anonymous visitor without guestId is blocked with 403
+        const anonUpload = await request(app)
+            .post(`/api/public/events/${eventId}/photos`)
+            .send({ image: tinyWebp, caption: 'Crasher photo' });
+        expect(anonUpload.status).toBe(403);
+        expect(anonUpload.body.code).toBe('RSVP_REQUIRED_FOR_PHOTOS');
+
+        // 2. RSVP'd guest uploads photo with zero account login using their guestId
+        const guestRsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Aarav Patel', response: 'going', partySize: 2 });
+        const aaravId = guestRsvp.body.guest.id;
+
+        const guestPhoto = await request(app)
+            .post(`/api/public/events/${eventId}/photos`)
+            .send({
+                guestId: aaravId,
+                image: tinyWebp,
+                caption: 'Cake cutting!',
+            });
+        expect(guestPhoto.status).toBe(201);
+        expect(guestPhoto.body.photo.uploader_name).toBe('Aarav P.');
+        expect(guestPhoto.body.photo.uploader_role).toBe('guest');
+        const photoId = guestPhoto.body.photo.id;
+
+        // 3. Another guest CANNOT delete Aarav's photo
+        const otherGuest = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Meera Nair', response: 'going', partySize: 1 });
+        const badDelete = await request(app).delete(
+            `/api/public/events/${eventId}/photos/${photoId}?guestId=${otherGuest.body.guest.id}`
+        );
+        expect(badDelete.status).toBe(403);
+
+        // 4. Host CAN moderate and delete any photo via JWT
+        const hostDelete = await request(app)
+            .delete(`/api/public/events/${eventId}/photos/${photoId}`)
+            .set('Authorization', `Bearer ${freeToken}`);
+        expect(hostDelete.status).toBe(200);
+
+        const listAfter = await request(app).get(`/api/public/events/${eventId}/photos`);
+        expect(listAfter.status).toBe(200);
+        expect(listAfter.body.photos).toHaveLength(0);
     });
 });

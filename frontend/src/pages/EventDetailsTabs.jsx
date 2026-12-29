@@ -4,7 +4,8 @@ import { useApp } from '../context/AppContext';
 import TabNavigation from '../components/TabNavigation';
 import OverviewTab from '../components/tabs/OverviewTab';
 import EditEventModal from '../components/EditEventModal';
-import { LayoutDashboard, Users, MessageCircle, ArrowLeft, Trash2, Pencil, Calendar, Image as ImageIcon, ClipboardList, DollarSign, ScanLine } from 'lucide-react';
+import PartyPhotoAlbum from '../components/PartyPhotoAlbum';
+import { LayoutDashboard, Users, MessageCircle, ArrowLeft, Trash2, Pencil, Calendar, Image as ImageIcon, ClipboardList, DollarSign, ScanLine, Camera } from 'lucide-react';
 import { FEATURES } from '../config/features';
 
 import './EventDetails.css';
@@ -102,11 +103,12 @@ const EventDetailsTabs = () => {
     // Shared/trip events are gated off for the core-loop market test.
     const isSharedEvent = FEATURES.SHARED_EVENTS && event.event_type === 'shared';
 
-    // Tabs for Host Events (Birthday, Wedding, Party). Overview + Guests are
-    // the core loop; everything else only appears when its flag is on.
+    // Tabs for Host Events (Birthday, Wedding, Party). Overview + Guests + Party Photos
+    // form the viral core loop; everything else only appears when its flag is on.
     const hostEventTabs = [
         { id: 'overview', label: 'Overview', icon: LayoutDashboard },
         { id: 'guests', label: 'Guests', icon: Users, badge: event.guests?.length || 0 },
+        { id: 'photos', label: 'Photos', icon: Camera, badge: null },
         FEATURES.PLANNING_TAB && { id: 'planning', label: 'Planning', icon: ClipboardList, badge: null },
         FEATURES.GALLERY_TAB && { id: 'gallery', label: 'Gallery', icon: ImageIcon, badge: null },
         FEATURES.MESSAGES_TAB && { id: 'messages', label: 'Messages', icon: MessageCircle, badge: null }
@@ -225,6 +227,19 @@ const EventDetailsTabs = () => {
                         />
                     )}
                     {activeTab === 'guests' && <EventDetails />}
+                    {activeTab === 'photos' && (
+                        <div
+                            className="card"
+                            style={{
+                                padding: '1.15rem',
+                                borderRadius: 16,
+                                background: 'var(--bg-card)',
+                                border: '1px solid var(--border)',
+                            }}
+                        >
+                            <PartyPhotoAlbum event={event} mode="host" />
+                        </div>
+                    )}
                     <Suspense fallback={<TabLoading />}>
                         {activeTab === 'schedule' && <ScheduleTab event={event} />}
                         {activeTab === 'expenses' && <ExpensesDashboard eventId={id} event={event} />}

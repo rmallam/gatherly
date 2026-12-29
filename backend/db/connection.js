@@ -82,6 +82,20 @@ export async function initializeDatabase() {
                     ALTER TABLE guests ADD COLUMN IF NOT EXISTS song_request VARCHAR(180);
                     ALTER TABLE guests ADD COLUMN IF NOT EXISTS bringing_item VARCHAR(180);
                     ALTER TABLE guests ADD COLUMN IF NOT EXISTS rsvp_updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+
+                    CREATE TABLE IF NOT EXISTS event_party_photos (
+                        id UUID PRIMARY KEY,
+                        event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                        guest_id UUID,
+                        uploader_name VARCHAR(120) NOT NULL,
+                        uploader_role VARCHAR(20) DEFAULT 'guest',
+                        image_url TEXT NOT NULL,
+                        cloudinary_public_id VARCHAR(255),
+                        caption VARCHAR(200),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_event_party_photos_event
+                        ON event_party_photos(event_id, created_at DESC);
                 `);
                 await client.query('SELECT 1 FROM shared_invite_backdrops LIMIT 1');
             } catch (err) {

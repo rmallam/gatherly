@@ -221,3 +221,89 @@ export async function sendPasswordResetEmail(user, resetToken) {
         html
     });
 }
+
+function escapeEmailHtml(val) {
+    return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+/**
+ * Send instant RSVP notification email to the event host
+ */
+export async function sendRsvpAlertEmail({
+    to,
+    hostName,
+    eventTitle,
+    eventId,
+    guestName,
+    rsvpStatus,
+    partySize = 1,
+    dietary = null,
+    songRequest = null,
+    note = null,
+}) {
+    if (!to) return null;
+
+    const statusBadge =
+        rsvpStatus === 'going'
+            ? `🎉 Going (${partySize} ${partySize === 1 ? 'guest' : 'guests'})`
+            : rsvpStatus === 'maybe'
+              ? '🤔 Maybe'
+              : "Can't Make It";
+
+    const subjectPrefix =
+        rsvpStatus === 'going'
+            ? `🎉 ${guestName}${partySize > 1 ? ` (+${partySize - 1})` : ''} is Going`
+            : rsvpStatus === 'maybe'
+              ? `🤔 ${guestName} marked Maybe`
+              : `RSVP Update: ${guestName}`;
+
+    const eventUrl = `${FRONTEND_URL}/event/${encodeURIComponent(eventId)}`;
+
+    const detailsRows = [
+        dietary && dietary !== 'None'
+            ? `<p style="margin:6px 0;color:#374151;"><strong>🥗 Dietary / Allergy:</strong> ${escapeEmailHtml(dietary)}</p>`
+            : '',
+        songRequest
+            ? `<p style="margin:6px 0;color:#374151;"><strong>🎵 Song Request:</strong> &ldquo;${escapeEmailHtml(songRequest)}&rdquo;</p>`
+            : '',
+        note
+            ? `<p style="margin:6px 0;color:#374151;"><strong>💬 Note:</strong> &ldquo;${escapeEmailHtml(note)}&rdquo;</p>`
+            : '',
+    ]
+        .filter(Boolean)
+        .join('');
+
+    const html = `
+        <!DOCTYPE html>
+        <html>
+        <body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;background:#f5f5f7;margin:0;padding:24px;">
+            <div style="max-width:480px;margin:0 auto;background:#ffffff;border-radius:16px;padding:28px 24px;box-shadow:0 2px 12px rgba(0,0,0,0.06);">
+                <div style="font-size:13px;font-weight:700;color:#6366f1;text-transform:uppercase;letter-spacing:0.06em;margin-bottom:6px;">HostEze Live RSVP</div>
+                <h2 style="margin:0 0 12px;color:#111827;font-size:20px;">${escapeEmailHtml(eventTitle)}</h2>
+                <p style="margin:0 0 16px;color:#4b5563;font-size:15px;">
+                    Hi ${escapeEmailHtml(hostName || 'Host')}, <strong>${escapeEmailHtml(guestName)}</strong> just responded to your invitation:
+                </p>
+                <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin-bottom:20px;">
+                    <p style="margin:0 0 6px;font-size:16px;font-weight:700;color:#0f172a;">${escapeEmailHtml(statusBadge)}</p>
+                    ${detailsRows}
+                </div>
+                <div style="text-align:center;">
+                    <a href="${eventUrl}" style="display:inline-block;padding:12px 22px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;">
+                        View Live Headcount &amp; Guest List
+                    </a>
+                </div>
+            </div>
+        </body>
+        </html>
+    `;
+
+    return await sendEmail({
+        to,
+        subject: `${subjectPrefix} — ${eventTitle}`,
+        html,
+    });
+}

@@ -131,8 +131,9 @@ describe('PublicInvitation Interactive Open-Link Guest Flow', () => {
             );
         });
 
-        // Verify VIP QR Entry Ticket appears immediately after Self-RSVP
+        // Verify VIP QR Entry Ticket & Shared Party Photo Album appear on the public invite
         expect(await screen.findByText(/Your VIP Door Check-In Pass/i)).toBeInTheDocument();
-        expect(screen.getByText(/Loved this interactive invite\?/i)).toBeInTheDocument();
+        expect(screen.getByText(/Shared Party Photo Album/i)).toBeInTheDocument();
+        expect(screen.getByText(/Loved this interactive invite/i)).toBeInTheDocument();
     });
 });

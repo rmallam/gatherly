@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useBackButton } from '../../hooks/useBackButton';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2, Pencil } from 'lucide-react';
+import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2, Pencil, Camera, Music, Utensils, MessageSquare } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
@@ -25,6 +25,7 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
     const [showInviteStudio, setShowInviteStudio] = useState(false);
     const [showLocalEditModal, setShowLocalEditModal] = useState(false);
     const [copiedGroupLink, setCopiedGroupLink] = useState(false);
+    const [copiedPlaylist, setCopiedPlaylist] = useState(false);
 
     const openEditModal = () => {
         if (onEditEvent) {
@@ -258,12 +259,54 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
         );
     }
 
-    // Host Event Overview (Guest-focused)
-    const totalGuests = event.guests?.length || 0;
-    const confirmedGuests = event.guests?.filter(g => g.rsvp === true) || [];
-    const checkedInGuests = event.guests?.filter(g => g.attended) || [];
-    const pendingRSVP = event.guests?.filter(g => g.rsvp === null || g.rsvp === undefined).length || 0;
-    const declinedRSVP = event.guests?.filter(g => g.rsvp === false).length || 0;
+    // Host Event Overview (Guest-focused with True Headcount, Dietary & Playlist aggregates)
+    const guestList = (event.guests || []).filter(Boolean);
+    const totalGuests = guestList.length;
+    const confirmedGuests = guestList.filter(g => g.rsvp_status === 'going' || g.rsvp === true);
+    const confirmedHeadcount = confirmedGuests.reduce(
+        (sum, g) => sum + Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1),
+        0
+    );
+    const maybeGuests = guestList.filter(g => g.rsvp_status === 'maybe');
+    const maybeHeadcount = maybeGuests.reduce(
+        (sum, g) => sum + Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1),
+        0
+    );
+    const checkedInGuests = guestList.filter(g => g.attended);
+    const declinedRSVP = guestList.filter(g => g.rsvp_status === 'declined' || g.rsvp === false).length;
+
+    const activeGuests = guestList.filter(g => g.rsvp_status !== 'declined' && g.rsvp !== false);
+
+    // Aggregate Dietary & Allergy Requirements
+    const dietaryMap = new Map();
+    for (const g of activeGuests) {
+        const raw = (g.dietary_restrictions || '').trim();
+        if (!raw || raw.toLowerCase() === 'none') continue;
+        const size = Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1);
+        const existing = dietaryMap.get(raw) || { label: raw, count: 0, names: [] };
+        existing.count += size;
+        existing.names.push(g.name);
+        dietaryMap.set(raw, existing);
+    }
+    const dietarySummary = Array.from(dietaryMap.values()).sort((a, b) => b.count - a.count);
+
+    // Aggregate Crowd Song Requests, Potluck & Guest Notes
+    const songRequests = activeGuests
+        .filter(g => (g.song_request || '').trim())
+        .map(g => ({ id: g.id, song: g.song_request.trim(), by: g.name }));
+
+    const potluckItems = activeGuests
+        .filter(g => (g.bringing_item || '').trim())
+        .map(g => ({ id: g.id, item: g.bringing_item.trim(), by: g.name }));
+
+    const guestNotes = guestList
+        .filter(g => (g.guest_note || '').trim())
+        .map(g => ({
+            id: g.id,
+            note: g.guest_note.trim(),
+            by: g.name,
+            status: g.rsvp_status || (g.rsvp === true ? 'going' : g.rsvp === false ? 'declined' : 'pending'),
+        }));
 
     // Task Stats
     const totalTasks = event.tasks?.length || 0;
@@ -367,27 +410,25 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
             </div>
 
             {/* Quick Actions Row */}
-            <div className="tab-stats-grid tour-quick-actions" style={{ gridTemplateColumns: `repeat(${FEATURES.PLANNING_TAB ? 3 : 2}, 1fr)`, marginBottom: 20 }}>
+            <div className="tab-stats-grid tour-quick-actions" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', marginBottom: 20 }}>
                 <div className="stats-card" onClick={() => navigate('/scanner')} style={{ cursor: 'pointer', padding: 12 }}>
-                    <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(99, 102, 241, 0.1)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
+                    <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(99, 102, 241, 0.12)', color: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
                         <Users size={20} />
                     </div>
                     <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Scan Guest</span>
                 </div>
                 <div className="stats-card" onClick={() => onTabChange && onTabChange('guests')} style={{ cursor: 'pointer', padding: 12 }}>
-                    <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(16, 185, 129, 0.1)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
+                    <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(16, 185, 129, 0.12)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
                         <Users size={20} />
                     </div>
                     <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Guest List</span>
                 </div>
-                {FEATURES.PLANNING_TAB && (
-                <div className="stats-card" onClick={() => onTabChange && onTabChange('budget')} style={{ cursor: 'pointer', padding: 12 }}>
-                    <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(245, 158, 11, 0.1)', color: '#f59e0b', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
-                        <DollarSign size={20} />
+                <div className="stats-card" onClick={() => onTabChange && onTabChange('photos')} style={{ cursor: 'pointer', padding: 12 }}>
+                    <div style={{ width: 40, height: 40, borderRadius: 12, background: 'rgba(236, 72, 153, 0.14)', color: '#f472b6', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}>
+                        <Camera size={20} />
                     </div>
-                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Budget</span>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>Party Photos</span>
                 </div>
-                )}
             </div>
 
             {/* Magic AI Invite & WhatsApp Group Link Hero Card */}
@@ -546,6 +587,245 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                 <AttendanceStatsWidget guests={event.guests} />
             )}
 
+            {/* Host Catering, Allergies, Playlist & Guest Notes Hub */}
+            {(dietarySummary.length > 0 || songRequests.length > 0 || potluckItems.length > 0 || guestNotes.length > 0) && (
+                <div
+                    style={{
+                        background: 'var(--bg-card)',
+                        borderRadius: 'var(--radius-lg)',
+                        padding: '1.2rem',
+                        marginBottom: '1.4rem',
+                        border: '1px solid var(--border)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '1.05rem',
+                    }}
+                >
+                    <h3
+                        style={{
+                            margin: 0,
+                            fontSize: '0.96rem',
+                            fontWeight: 800,
+                            color: 'var(--text-primary)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.45rem',
+                        }}
+                    >
+                        <Sparkles size={17} style={{ color: '#a855f7' }} />
+                        Party Catering, Playlist &amp; Guest Notes
+                    </h3>
+
+                    {/* 1. Dietary & Allergy Tally */}
+                    {dietarySummary.length > 0 && (
+                        <div>
+                            <div
+                                style={{
+                                    fontSize: '0.75rem',
+                                    fontWeight: 700,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.05em',
+                                    color: 'var(--text-secondary)',
+                                    marginBottom: '0.45rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                }}
+                            >
+                                <Utensils size={14} style={{ color: '#34d399' }} />
+                                Dietary &amp; Allergy Breakdown (Headcount)
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                                {dietarySummary.map((item) => {
+                                    const isAllergy = /allerg/i.test(item.label);
+                                    return (
+                                        <span
+                                            key={item.label}
+                                            title={`Guests: ${item.names.join(', ')}`}
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 6,
+                                                padding: '0.35rem 0.75rem',
+                                                borderRadius: 999,
+                                                fontSize: '0.8rem',
+                                                fontWeight: 700,
+                                                background: isAllergy
+                                                    ? 'rgba(239, 68, 68, 0.16)'
+                                                    : 'rgba(16, 185, 129, 0.14)',
+                                                border: `1px solid ${
+                                                    isAllergy
+                                                        ? 'rgba(248, 113, 113, 0.45)'
+                                                        : 'rgba(52, 211, 153, 0.35)'
+                                                }`,
+                                                color: isAllergy ? '#fca5a5' : '#6ee7b7',
+                                            }}
+                                        >
+                                            {isAllergy ? '⚠️' : '🥗'} {item.label}:{' '}
+                                            <strong>{item.count}</strong>
+                                        </span>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 2. Crowd Song Requests */}
+                    {songRequests.length > 0 && (
+                        <div>
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 8,
+                                    marginBottom: '0.45rem',
+                                }}
+                            >
+                                <span
+                                    style={{
+                                        fontSize: '0.75rem',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.05em',
+                                        color: 'var(--text-secondary)',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                    }}
+                                >
+                                    <Music size={14} style={{ color: '#c084fc' }} />
+                                    Requested Songs ({songRequests.length})
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={async () => {
+                                        const text = songRequests
+                                            .map((s, idx) => `${idx + 1}. ${s.song} (req. by ${s.by})`)
+                                            .join('\n');
+                                        try {
+                                            await navigator.clipboard.writeText(text);
+                                            setCopiedPlaylist(true);
+                                            setTimeout(() => setCopiedPlaylist(false), 2200);
+                                        } catch {
+                                            // Ignore
+                                        }
+                                    }}
+                                    style={{
+                                        padding: '3px 10px',
+                                        borderRadius: 999,
+                                        border: '1px solid rgba(192, 132, 252, 0.4)',
+                                        background: 'rgba(168, 85, 247, 0.14)',
+                                        color: '#e9d5ff',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                    }}
+                                >
+                                    <Copy size={12} /> {copiedPlaylist ? 'Copied!' : 'Copy Playlist'}
+                                </button>
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                                {songRequests.map((s) => (
+                                    <span
+                                        key={s.id}
+                                        style={{
+                                            padding: '0.3rem 0.7rem',
+                                            borderRadius: 999,
+                                            background: 'rgba(168, 85, 247, 0.12)',
+                                            border: '1px solid rgba(192, 132, 252, 0.25)',
+                                            color: 'var(--text-primary)',
+                                            fontSize: '0.8rem',
+                                        }}
+                                    >
+                                        🎵 <strong>{s.song}</strong>{' '}
+                                        <span style={{ color: 'var(--text-secondary)' }}>({s.by})</span>
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 3. Potluck Items */}
+                    {potluckItems.length > 0 && (
+                        <div>
+                            <div
+                                style={{
+                                    fontSize: '0.75rem',
+                                    fontWeight: 700,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.05em',
+                                    color: 'var(--text-secondary)',
+                                    marginBottom: '0.4rem',
+                                }}
+                            >
+                                🍲 Potluck Contributions
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                                {potluckItems.map((p) => (
+                                    <span
+                                        key={p.id}
+                                        style={{
+                                            padding: '0.3rem 0.7rem',
+                                            borderRadius: 999,
+                                            background: 'rgba(245, 158, 11, 0.12)',
+                                            border: '1px solid rgba(251, 191, 36, 0.28)',
+                                            color: 'var(--text-primary)',
+                                            fontSize: '0.8rem',
+                                        }}
+                                    >
+                                        🍲 <strong>{p.item}</strong>{' '}
+                                        <span style={{ color: 'var(--text-secondary)' }}>({p.by})</span>
+                                    </span>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+
+                    {/* 4. Guest Notes */}
+                    {guestNotes.length > 0 && (
+                        <div>
+                            <div
+                                style={{
+                                    fontSize: '0.75rem',
+                                    fontWeight: 700,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.05em',
+                                    color: 'var(--text-secondary)',
+                                    marginBottom: '0.45rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                }}
+                            >
+                                <MessageSquare size={14} style={{ color: '#38bdf8' }} />
+                                Notes from Guests ({guestNotes.length})
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                                {guestNotes.slice(0, 8).map((n) => (
+                                    <div
+                                        key={n.id}
+                                        style={{
+                                            padding: '0.5rem 0.75rem',
+                                            borderRadius: 10,
+                                            background: 'rgba(255, 255, 255, 0.04)',
+                                            border: '1px solid rgba(255, 255, 255, 0.07)',
+                                            fontSize: '0.82rem',
+                                            color: 'var(--text-primary)',
+                                        }}
+                                    >
+                                        <strong>{n.by}:</strong> &ldquo;{n.note}&rdquo;
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                </div>
+            )}
+
             {/* At a Glance Stats */}
             <h3 className="section-title">At a Glance</h3>
             <div className="tab-stats-grid">
@@ -556,13 +836,21 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                             <Users size={24} color="var(--primary)" />
                         </div>
                         <div>
-                            <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1 }}>{totalGuests}</div>
-                            <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Invited Guests</div>
+                            <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--text-primary)', lineHeight: 1 }}>
+                                {confirmedHeadcount}
+                            </div>
+                            <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                                Total People Going ({confirmedGuests.length} {confirmedGuests.length === 1 ? 'RSVP' : 'RSVPs'})
+                            </div>
                         </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: 14, fontWeight: 700, color: '#10b981' }}>{confirmedGuests.length} Going</div>
-                        <div style={{ fontSize: 14, fontWeight: 700, color: '#ef4444' }}>{declinedRSVP} Declined</div>
+                        {maybeHeadcount > 0 && (
+                            <div style={{ fontSize: 13, fontWeight: 700, color: '#f59e0b' }}>
+                                {maybeHeadcount} Maybe
+                            </div>
+                        )}
+                        <div style={{ fontSize: 13, fontWeight: 700, color: '#ef4444' }}>{declinedRSVP} Declined</div>
                     </div>
                 </div>
 

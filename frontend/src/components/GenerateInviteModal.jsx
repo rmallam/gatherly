@@ -84,6 +84,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         enableSongRequests: existingDesign.guestPerks?.enableSongRequests !== false,
         enablePotluck: Boolean(existingDesign.guestPerks?.enablePotluck),
         showGuestWall: existingDesign.guestPerks?.showGuestWall !== false,
+        enablePhotoWall: existingDesign.guestPerks?.enablePhotoWall !== false,
     });
 
     const [sharedBackdrops, setSharedBackdrops] = useState([]);
@@ -118,6 +119,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
             enableSongRequests: d.guestPerks?.enableSongRequests !== false,
             enablePotluck: Boolean(d.guestPerks?.enablePotluck),
             showGuestWall: d.guestPerks?.showGuestWall !== false,
+            enablePhotoWall: d.guestPerks?.enablePhotoWall !== false,
         });
         setStatusMessage('');
         setErrorMessage('');
@@ -892,6 +894,16 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                     }
                                 />
                                 <span>🍲 Potluck ("What I'm Bringing")</span>
+                            </label>
+                            <label className="invite-perk-label">
+                                <input
+                                    type="checkbox"
+                                    checked={guestPerks.enablePhotoWall !== false}
+                                    onChange={(e) =>
+                                        setGuestPerks({ ...guestPerks, enablePhotoWall: e.target.checked })
+                                    }
+                                />
+                                <span>📸 Shared Party Photo Album</span>
                             </label>
                         </div>
                     </fieldset>

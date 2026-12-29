@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useId } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
 import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import confetti from 'canvas-confetti';
 import { useApp } from '../context/AppContext';
 import { FEATURES } from '../config/features';
 import GalleryTab from '../components/tabs/GalleryTab';
+import PartyPhotoAlbum from '../components/PartyPhotoAlbum';
 import QRGenerator from '../components/QRGenerator';
 import API_URL from '../config/api';
 import {
@@ -26,6 +27,7 @@ import {
     Download,
     CheckCircle2,
     Edit3,
+    Camera,
 } from 'lucide-react';
 import './PublicInvitation.css';
 
@@ -74,6 +76,7 @@ const PublicInvitation = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const urlGuestId = searchParams.get('guest');
     const uid = useId();
+    const rsvpSectionRef = useRef(null);
 
     const navigate = useNavigate();
     const { fetchPublicEvent, submitPublicRSVP } = useApp();
@@ -286,6 +289,7 @@ const PublicInvitation = () => {
         enableSongRequests: design.guestPerks?.enableSongRequests !== false,
         enablePotluck: Boolean(design.guestPerks?.enablePotluck),
         showGuestWall: design.guestPerks?.showGuestWall !== false,
+        enablePhotoWall: design.guestPerks?.enablePhotoWall !== false,
     };
 
     const venue = getVenue(event);
@@ -593,16 +597,32 @@ const PublicInvitation = () => {
                                 background: 'rgba(128,128,128,0.15)',
                                 border: `1px solid ${theme.cardBorder}`,
                                 color: theme.textPrimary,
-                                gridColumn: venue?.address ? 'auto' : 'span 2',
+                                gridColumn: venue?.address || perks.enablePhotoWall ? 'auto' : 'span 2',
                             }}
                         >
                             <Download size={16} style={{ color: theme.accent }} /> Save Invite Card
                         </a>
+
+                        {perks.enablePhotoWall && (
+                            <a
+                                href="#photos"
+                                className="public-utility-pill"
+                                style={{
+                                    background: 'rgba(128,128,128,0.15)',
+                                    border: `1px solid ${theme.cardBorder}`,
+                                    color: theme.textPrimary,
+                                    gridColumn: venue?.address ? 'span 2' : 'auto',
+                                }}
+                            >
+                                <Camera size={16} style={{ color: theme.accent }} /> Party Photos
+                                {event.partyPhotos?.length > 0 ? ` (${event.partyPhotos.length})` : ''}
+                            </a>
+                        )}
                     </div>
                 </section>
 
                 {/* 3. FRICTIONLESS 10-SECOND RSVP & PREFERENCES CARD */}
-                <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                <section ref={rsvpSectionRef} className="public-invite-glass-card" style={cardSurfaceStyle}>
                     <div style={{ textAlign: 'center', marginBottom: '1rem' }}>
                         <h2 style={{ fontSize: '1.15rem', fontWeight: 800, margin: '0 0 0.3rem' }}>
                             {hasCompletedRsvp ? 'Your RSVP Status' : 'Will you be joining us?'}
@@ -1373,6 +1393,28 @@ const PublicInvitation = () => {
                     </div>
                 )}
 
+                {/* 5B. ZERO-LOGIN SHARED PARTY PHOTO ALBUM */}
+                {perks.enablePhotoWall && (
+                    <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                        <PartyPhotoAlbum
+                            event={event}
+                            mode="guest"
+                            guest={guest}
+                            initialPhotos={Array.isArray(event.partyPhotos) ? event.partyPhotos : null}
+                            theme={theme}
+                            onRequireRsvp={() => {
+                                if (!selectedChoice) {
+                                    setSelectedChoice('going');
+                                }
+                                rsvpSectionRef.current?.scrollIntoView?.({
+                                    behavior: 'smooth',
+                                    block: 'center',
+                                });
+                            }}
+                        />
+                    </section>
+                )}
+
                 {/* 6. PEAK-DOPAMINE POST-RSVP VIRAL GROWTH HOOK */}
                 <aside
                     className="public-invite-glass-card"
@@ -1395,18 +1437,18 @@ const PublicInvitation = () => {
                         }}
                     >
                         <Sparkles size={17} style={{ color: theme.accent }} />
-                        Loved this interactive invite?
+                        Loved this interactive invite &amp; photo album?
                     </div>
                     <p
                         style={{
                             fontSize: '0.83rem',
                             color: theme.textSecondary,
                             margin: '0 auto 0.95rem',
-                            maxWidth: '36ch',
+                            maxWidth: '38ch',
                             lineHeight: 1.5,
                         }}
                     >
-                        Design an AI-styled invite in 10 seconds, share one link on WhatsApp, and check guests in with a QR scan — free on <strong>HostEze</strong>.
+                        Design an AI-styled invite in 10 seconds, collect RSVPs &amp; shared party photos on one WhatsApp link, and check guests in with a QR scan — free on <strong>HostEze</strong>.
                     </p>
                     <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.55rem' }}>
                         <a

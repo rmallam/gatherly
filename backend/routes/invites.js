@@ -1,8 +1,11 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import { v2 as cloudinary } from 'cloudinary';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/connection.js';
-import { authMiddleware } from '../server/auth.js';
+import { authMiddleware, verifyToken } from '../server/auth.js';
+import { sendNotificationToUser } from '../services/notificationService.js';
+import { sendRsvpAlertEmail } from '../server/email.js';
 import {
     generateSmartInviteDesign,
     generateCustomInviteBackdrop,
@@ -31,6 +34,33 @@ const publicRsvpLimiter = rateLimit({
     skip: () => process.env.NODE_ENV === 'test',
     message: { error: 'Too many RSVP submissions from this network. Please try again shortly.' },
 });
+
+const partyPhotoUploadLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 25,
+    skip: () => process.env.NODE_ENV === 'test',
+    message: { error: 'Too many photo uploads in a short period. Please wait a few minutes.' },
+});
+
+const MAX_PARTY_PHOTOS_PER_EVENT = 150;
+const MAX_PARTY_PHOTO_BYTES = 3.5 * 1024 * 1024; // ~3.5MB max after client compression
+
+async function resolveOptionalHostUser(req) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.split(' ')[1];
+    const decoded = verifyToken(token);
+    if (!decoded?.id) return null;
+    try {
+        const res = await query(
+            'SELECT id, name, email, phone, is_admin FROM users WHERE id = $1',
+            [decoded.id]
+        );
+        return res.rows[0] || null;
+    } catch {
+        return null;
+    }
+}
 
 function sanitizeText(val, maxLen = 200) {
     if (val === undefined || val === null) return null;
@@ -172,6 +202,12 @@ function sanitizeInviteDesignPayload(incoming = {}, existing = {}, eventTitle = 
                 ? Boolean(incomingPerks.showGuestWall)
                 : existingPerks.showGuestWall !== undefined
                   ? Boolean(existingPerks.showGuestWall)
+                  : true,
+        enablePhotoWall:
+            incomingPerks.enablePhotoWall !== undefined
+                ? Boolean(incomingPerks.enablePhotoWall)
+                : existingPerks.enablePhotoWall !== undefined
+                  ? Boolean(existingPerks.enablePhotoWall)
                   : true,
     };
 
@@ -679,6 +715,21 @@ router.get('/public/events/:id', async (req, res) => {
             potluckList,
         };
 
+        // Include recent shared party photos (gracefully empty if table not yet migrated)
+        try {
+            const photosRes = await query(
+                `SELECT id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at
+                 FROM event_party_photos
+                 WHERE event_id = $1
+                 ORDER BY created_at DESC
+                 LIMIT 120`,
+                [eventId]
+            );
+            event.partyPhotos = photosRes.rows;
+        } catch {
+            event.partyPhotos = [];
+        }
+
         res.json(event);
     } catch (error) {
         console.error('[PUBLIC-EVENT] Fetch error:', error);
@@ -706,12 +757,19 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             bringingItem,
         } = req.body || {};
 
-        const eventResult = await query('SELECT id, title, data FROM events WHERE id = $1', [eventId]);
+        const eventResult = await query(
+            `SELECT e.id, e.user_id, e.title, e.data, u.email AS host_email, u.name AS host_name
+             FROM events e
+             LEFT JOIN users u ON e.user_id = u.id
+             WHERE e.id = $1`,
+            [eventId]
+        );
         if (eventResult.rows.length === 0) {
             return res.status(404).json({ error: 'Event not found' });
         }
 
-        const eventData = eventResult.rows[0].data || {};
+        const eventRow = eventResult.rows[0];
+        const eventData = eventRow.data || {};
         const allowOpenRsvp = eventData.inviteDesign?.guestPerks?.allowOpenRsvp !== false;
 
         // Normalize RSVP response ('going' | 'yes' | true | 'maybe' | 'no' | 'declined' | false)
@@ -843,6 +901,55 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             guest = insertResult.rows[0];
         }
 
+        // Fire non-blocking instant Push + Email alert to the event host
+        if (process.env.NODE_ENV !== 'test' && eventRow.user_id) {
+            const guestLabel = guest?.name || cleanName || 'A guest';
+            const partyBadge =
+                rsvpStatus === 'going' && clampedPartySize > 1
+                    ? ` (+${clampedPartySize - 1}, ${clampedPartySize} total)`
+                    : '';
+            const dietarySnippet =
+                cleanDietary && cleanDietary !== 'None' ? ` • 🥗 ${cleanDietary}` : '';
+            const songSnippet = cleanSong ? ` • 🎵 "${cleanSong}"` : '';
+
+            const pushTitle =
+                rsvpStatus === 'going'
+                    ? `🎉 New RSVP: ${eventRow.title}`
+                    : rsvpStatus === 'maybe'
+                      ? `🤔 Maybe RSVP: ${eventRow.title}`
+                      : `RSVP Update: ${eventRow.title}`;
+
+            const pushBody =
+                rsvpStatus === 'going'
+                    ? `${guestLabel}${partyBadge} is Going!${dietarySnippet}${songSnippet}`
+                    : rsvpStatus === 'maybe'
+                      ? `${guestLabel} marked Maybe${cleanNote ? ` — "${cleanNote}"` : ''}`
+                      : `${guestLabel} can't make it${cleanNote ? ` — "${cleanNote}"` : ''}`;
+
+            Promise.allSettled([
+                sendNotificationToUser(eventRow.user_id, {
+                    type: 'rsvp_update',
+                    title: pushTitle,
+                    body: pushBody,
+                    data: { eventId, guestId: guest?.id },
+                }),
+                eventRow.host_email
+                    ? sendRsvpAlertEmail({
+                          to: eventRow.host_email,
+                          hostName: eventRow.host_name,
+                          eventTitle: eventRow.title,
+                          eventId,
+                          guestName: guestLabel,
+                          rsvpStatus,
+                          partySize: clampedPartySize,
+                          dietary: cleanDietary,
+                          songRequest: cleanSong,
+                          note: cleanNote,
+                      })
+                    : Promise.resolve(),
+            ]).catch(() => {});
+        }
+
         res.json({
             success: true,
             message: 'RSVP saved!',
@@ -902,6 +1009,228 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
     } catch (error) {
         console.error('[GUEST-EXTRAS] Error:', error);
         res.status(500).json({ error: 'Failed to update guest preferences' });
+    }
+});
+
+// ============================================================================
+// 9. ZERO-LOGIN SHARED PARTY PHOTO ALBUM (CONFIRMED GUESTS + HOST MODERATION)
+// ============================================================================
+router.get('/public/events/:eventId/photos', async (req, res) => {
+    try {
+        const { eventId } = req.params;
+        const evCheck = await query('SELECT id FROM events WHERE id = $1', [eventId]);
+        if (evCheck.rows.length === 0) {
+            return res.status(404).json({ error: 'Event not found' });
+        }
+        const photosRes = await query(
+            `SELECT id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at
+             FROM event_party_photos
+             WHERE event_id = $1
+             ORDER BY created_at DESC
+             LIMIT 150`,
+            [eventId]
+        );
+        res.json({ photos: photosRes.rows });
+    } catch (error) {
+        console.error('[PARTY-PHOTOS-GET] Error:', error);
+        res.status(500).json({ error: 'Failed to load party photos' });
+    }
+});
+
+router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (req, res) => {
+    try {
+        const { eventId } = req.params;
+        const { image, caption, guestId } = req.body || {};
+
+        if (!image || typeof image !== 'string' || !/^data:image\/(webp|jpe?g|png);base64,/.test(image)) {
+            return res.status(400).json({ error: 'Please select a valid JPEG, PNG, or WebP photo.' });
+        }
+
+        const approxBytes = Math.ceil((image.length * 3) / 4);
+        if (approxBytes > MAX_PARTY_PHOTO_BYTES) {
+            return res.status(413).json({ error: 'Photo is too large. Please try another photo.' });
+        }
+
+        const eventRes = await query('SELECT * FROM events WHERE id = $1', [eventId]);
+        if (eventRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Event not found' });
+        }
+        const eventRow = eventRes.rows[0];
+        const eventData = eventRow.data || {};
+        const photoWallEnabled = eventData.inviteDesign?.guestPerks?.enablePhotoWall !== false;
+
+        // Authorize either Host/Co-organizer (JWT) OR RSVP'd Guest (valid guestId on this event)
+        const hostUser = await resolveOptionalHostUser(req);
+        const isHost = hostUser && canUserManageEvent(eventRow, hostUser);
+
+        let resolvedGuestId = null;
+        let uploaderName = null;
+        let uploaderRole = 'guest';
+
+        if (isHost) {
+            uploaderRole = 'host';
+            uploaderName = sanitizeText(hostUser.name, 60) || 'Host';
+        } else {
+            if (!photoWallEnabled) {
+                return res.status(403).json({
+                    error: 'The host has turned off guest photo uploads for this event.',
+                });
+            }
+            if (!guestId) {
+                return res.status(403).json({
+                    error: 'Please RSVP first (takes 10 seconds!) so we can tag your photos in the party album.',
+                    code: 'RSVP_REQUIRED_FOR_PHOTOS',
+                });
+            }
+            const guestRes = await query(
+                'SELECT id, name, rsvp, rsvp_status FROM guests WHERE id = $1 AND event_id = $2',
+                [guestId, eventId]
+            );
+            if (guestRes.rows.length === 0) {
+                return res.status(403).json({
+                    error: 'Guest pass not found for this event. Please RSVP above first!',
+                    code: 'RSVP_REQUIRED_FOR_PHOTOS',
+                });
+            }
+            const gRow = guestRes.rows[0];
+            if (gRow.rsvp_status === 'declined' || gRow.rsvp === false) {
+                return res.status(403).json({
+                    error: 'Switch your RSVP to Going or Maybe above to share party photos!',
+                });
+            }
+            resolvedGuestId = gRow.id;
+            uploaderName = formatPrivacySafeDisplayName(gRow.name);
+        }
+
+        const countRes = await query(
+            'SELECT COUNT(*) AS count FROM event_party_photos WHERE event_id = $1',
+            [eventId]
+        );
+        if (parseInt(countRes.rows[0]?.count || '0', 10) >= MAX_PARTY_PHOTOS_PER_EVENT) {
+            return res.status(403).json({
+                error: `This party album has reached its ${MAX_PARTY_PHOTOS_PER_EVENT}-photo limit.`,
+            });
+        }
+
+        let storedImageUrl = image;
+        let cloudinaryPublicId = null;
+
+        const hasCloudinary =
+            Boolean(process.env.CLOUDINARY_CLOUD_NAME) &&
+            Boolean(process.env.CLOUDINARY_API_KEY) &&
+            Boolean(process.env.CLOUDINARY_API_SECRET) &&
+            process.env.NODE_ENV !== 'test';
+
+        if (hasCloudinary) {
+            try {
+                cloudinary.config({
+                    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+                    api_key: process.env.CLOUDINARY_API_KEY,
+                    api_secret: process.env.CLOUDINARY_API_SECRET,
+                });
+                const uploaded = await cloudinary.uploader.upload(image, {
+                    folder: `hosteze_party_photos/${eventId}`,
+                    resource_type: 'image',
+                    transformation: [{ width: 1400, height: 1400, crop: 'limit', quality: 'auto' }],
+                });
+                storedImageUrl = uploaded.secure_url;
+                cloudinaryPublicId = uploaded.public_id;
+            } catch (cloudErr) {
+                console.warn('[PARTY-PHOTO] Cloudinary upload fell back to inline WebP:', cloudErr.message);
+            }
+        }
+
+        const photoId = uuidv4();
+        const cleanCaption = sanitizeText(caption, 160);
+
+        const insertRes = await query(
+            `INSERT INTO event_party_photos (
+                id, event_id, guest_id, uploader_name, uploader_role, image_url, cloudinary_public_id, caption
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at`,
+            [
+                photoId,
+                eventId,
+                resolvedGuestId,
+                uploaderName,
+                uploaderRole,
+                storedImageUrl,
+                cloudinaryPublicId,
+                cleanCaption,
+            ]
+        );
+
+        if (process.env.NODE_ENV !== 'test' && !isHost && eventRow.user_id) {
+            sendNotificationToUser(eventRow.user_id, {
+                type: 'party_photo',
+                title: `📸 New Party Photo — ${eventRow.title}`,
+                body: `${uploaderName} just dropped a photo into your party album!`,
+                data: { eventId, photoId },
+            }).catch(() => {});
+        }
+
+        res.status(201).json({
+            success: true,
+            photo: insertRes.rows[0],
+        });
+    } catch (error) {
+        console.error('[PARTY-PHOTOS-POST] Error:', error);
+        res.status(500).json({ error: 'Failed to upload party photo' });
+    }
+});
+
+router.delete('/public/events/:eventId/photos/:photoId', async (req, res) => {
+    try {
+        const { eventId, photoId } = req.params;
+        const callerGuestId = req.query.guestId || req.body?.guestId || null;
+
+        const eventRes = await query('SELECT * FROM events WHERE id = $1', [eventId]);
+        if (eventRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Event not found' });
+        }
+        const eventRow = eventRes.rows[0];
+
+        const photoRes = await query(
+            'SELECT * FROM event_party_photos WHERE id = $1 AND event_id = $2',
+            [photoId, eventId]
+        );
+        if (photoRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Photo not found' });
+        }
+        const photo = photoRes.rows[0];
+
+        const hostUser = await resolveOptionalHostUser(req);
+        const isHost = hostUser && canUserManageEvent(eventRow, hostUser);
+        const isOriginalGuestUploader =
+            Boolean(callerGuestId) &&
+            Boolean(photo.guest_id) &&
+            String(callerGuestId) === String(photo.guest_id);
+
+        if (!isHost && !isOriginalGuestUploader) {
+            return res.status(403).json({
+                error: 'Only the event host or the guest who shared this photo can remove it.',
+            });
+        }
+
+        if (
+            photo.cloudinary_public_id &&
+            process.env.CLOUDINARY_CLOUD_NAME &&
+            process.env.CLOUDINARY_API_KEY &&
+            process.env.CLOUDINARY_API_SECRET &&
+            process.env.NODE_ENV !== 'test'
+        ) {
+            cloudinary.uploader.destroy(photo.cloudinary_public_id).catch(() => {});
+        }
+
+        await query('DELETE FROM event_party_photos WHERE id = $1 AND event_id = $2', [
+            photoId,
+            eventId,
+        ]);
+
+        res.json({ success: true, deletedId: photoId });
+    } catch (error) {
+        console.error('[PARTY-PHOTOS-DELETE] Error:', error);
+        res.status(500).json({ error: 'Failed to delete photo' });
     }
 });
 
