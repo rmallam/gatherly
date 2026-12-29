@@ -1,0 +1,154 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import PartyGamesArena from '../../components/PartyGamesArena';
+
+vi.mock('canvas-confetti', () => ({
+    default: vi.fn(),
+}));
+
+describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
+    const sampleEvent = {
+        id: 'evt-party-10',
+        title: 'Avy Turns Double Digits',
+    };
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        global.EventSource = undefined;
+    });
+
+    it('stays completely hidden on public invitation when no game has been launched yet', async () => {
+        global.fetch = vi.fn(async () => ({
+            ok: true,
+            json: async () => ({ games: [], activeGameId: null }),
+        }));
+
+        const { container } = render(
+            <PartyGamesArena event={sampleEvent} mode="guest" guest={null} />
+        );
+
+        await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+        expect(container.querySelector('#games')).toBeNull();
+    });
+
+    it('renders interactive 3x9 Tambola ticket and prize claims for zero-login RSVP guest when live', async () => {
+        const mockTicket = [
+            [1, null, 22, null, 45, null, 61, null, 88],
+            [null, 14, null, 33, null, 52, null, 74, 90],
+            [7, 19, null, 38, 49, null, 68, null, null],
+        ];
+
+        global.fetch = vi.fn(async () => ({
+            ok: true,
+            json: async () => ({
+                activeGameId: 'game-tambola-1',
+                games: [
+                    {
+                        id: 'game-tambola-1',
+                        gameType: 'tambola',
+                        title: '🎟️ Live Party Tambola',
+                        status: 'live',
+                        playerCount: 12,
+                        state: {
+                            calledNumbers: [1, 22, 10],
+                            lastNumber: 10,
+                            lastCallout: 'Big Double Digits — Number 10!',
+                            enabledPrizes: ['early_five', 'top_line', 'full_house'],
+                            prizes: {},
+                        },
+                        myPlayer: {
+                            displayName: 'Vikram R.',
+                            ticket: mockTicket,
+                            marked: [1],
+                            score: 0,
+                        },
+                    },
+                ],
+            }),
+        }));
+
+        render(
+            <PartyGamesArena
+                event={sampleEvent}
+                mode="guest"
+                guest={{ id: 'g-1', name: 'Vikram Rao', rsvp_status: 'going' }}
+                guestToken={'a'.repeat(64)}
+            />
+        );
+
+        expect(await screen.findByText(/Big Double Digits — Number 10!/i)).toBeInTheDocument();
+        expect(screen.getByText(/Vikram R.'s Ticket/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: '22' })).toBeInTheDocument();
+        expect(screen.getByText(/Early Five/i)).toBeInTheDocument();
+    });
+
+    it('renders Host Games Console tabs ($0 Tambola, Trivia Packs, Lucky Wheel) and launches Tambola', async () => {
+        let launched = false;
+        global.fetch = vi.fn(async (url, opts) => {
+            if (String(url).includes('/games/catalog')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        tambolaPrizes: [{ key: 'full_house', label: '👑 Full House' }],
+                        triviaPacks: [
+                            {
+                                id: 'soccer_champions',
+                                name: '⚽ Soccer & World Cup Mania',
+                                questionCount: 1,
+                                questions: [
+                                    {
+                                        question: 'Players on pitch?',
+                                        options: ['9', '10', '11', '12'],
+                                        correctIndex: 2,
+                                    },
+                                ],
+                            },
+                        ],
+                    }),
+                };
+            }
+            if (String(url).endsWith('/games') && opts?.method === 'POST') {
+                launched = true;
+                return {
+                    ok: true,
+                    json: async () => ({ success: true, game: { id: 'g-new' } }),
+                };
+            }
+            return {
+                ok: true,
+                json: async () => ({
+                    activeGameId: launched ? 'g-new' : null,
+                    games: launched
+                        ? [
+                              {
+                                  id: 'g-new',
+                                  gameType: 'tambola',
+                                  title: '🎟️ Live Party Tambola',
+                                  status: 'live',
+                                  playerCount: 0,
+                                  state: {
+                                      calledNumbers: [],
+                                      enabledPrizes: ['full_house'],
+                                      prizes: {},
+                                  },
+                              },
+                          ]
+                        : [],
+                }),
+            };
+        });
+
+        render(<PartyGamesArena event={sampleEvent} mode="host" />);
+
+        expect(await screen.findByText(/Live Party Games Console/i)).toBeInTheDocument();
+        expect(screen.getByRole('tab', { name: /Tambola/i })).toHaveAttribute(
+            'aria-selected',
+            'true'
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: /Start New Live Tambola Round/i }));
+
+        expect(await screen.findByRole('button', { name: /Call Next Number/i })).toBeInTheDocument();
+    });
+});

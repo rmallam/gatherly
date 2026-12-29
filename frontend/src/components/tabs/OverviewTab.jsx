@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useBackButton } from '../../hooks/useBackButton';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2, Pencil, Camera, Music, Utensils, MessageSquare } from 'lucide-react';
+import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2, Pencil, Camera, Music, Utensils, MessageSquare, Gamepad2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
@@ -547,6 +547,29 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                             >
                                 <Share2 size={14} /> Share on WhatsApp
                             </button>
+
+                            {onTabChange && (
+                                <button
+                                    type="button"
+                                    onClick={() => onTabChange('games')}
+                                    style={{
+                                        minHeight: 40,
+                                        padding: '0.45rem 0.85rem',
+                                        borderRadius: 11,
+                                        border: '1px solid rgba(250, 204, 21, 0.45)',
+                                        background: 'rgba(245, 158, 11, 0.18)',
+                                        color: '#fef08a',
+                                        fontWeight: 800,
+                                        fontSize: 13,
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                    }}
+                                >
+                                    <Gamepad2 size={15} /> Host Tambola &amp; Games
+                                </button>
+                            )}
                         </div>
                     </div>
                 );

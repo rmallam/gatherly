@@ -40,6 +40,7 @@ import scheduleRoutes from './routes/schedule.js';
 import giftsRoutes from './routes/gifts.js';
 import iapRoutes from './routes/iapRoutes.js';
 import invitesRoutes from './routes/invites.js';
+import gamesRoutes from './routes/games.js';
 import { renderInviteCardPng } from './services/inviteRenderer.js';
 
 const app = express();
@@ -186,7 +187,11 @@ app.use(bodyParser.urlencoded({ extended: true, limit: '50mb' }));
 // Compression - Gzip all responses
 app.use(compression({
     filter: (req, res) => {
-        if (req.headers['x-no-compression']) {
+        if (
+            req.headers['x-no-compression'] ||
+            req.headers.accept?.includes('text/event-stream') ||
+            req.path?.endsWith('/games/stream')
+        ) {
             return false;
         }
         return compression.filter(req, res);
@@ -215,6 +220,7 @@ app.use('/uploads', express.static(path.join(path.resolve(), 'uploads')));
 // Upload Routes — require auth so this isn't an open pipe into Cloudinary.
 app.use('/api/upload', authMiddleware, uploadRoutes);
 app.use('/api', invitesRoutes);
+app.use('/api', gamesRoutes);
 
 // AI Invitation Generation Route (Free for all hosts to power viral invites)
 app.post('/api/events/:id/ai-invite', aiLimiter, authMiddleware, async (req, res) => {

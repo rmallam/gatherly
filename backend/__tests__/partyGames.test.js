@@ -1,0 +1,295 @@
+import { describe, it, expect, beforeAll, jest } from '@jest/globals';
+import express from 'express';
+import request from 'supertest';
+import { newDb } from 'pg-mem';
+import { v4 as uuidv4 } from 'uuid';
+
+const mem = newDb();
+const pgMemAdapter = mem.adapters.createPg();
+const memPool = new pgMemAdapter.Pool();
+
+jest.unstable_mockModule('../db/connection.js', () => ({
+    query: (text, params) => memPool.query(text, params),
+    initializeDatabase: async () => {},
+    transaction: async (cb) => cb(memPool),
+    default: memPool,
+}));
+
+process.env.JWT_SECRET = process.env.JWT_SECRET || 'jest_test_secret_key_minimum_32_chars';
+
+const { generateToken } = await import('../server/auth.js');
+const { default: invitesRouter } = await import('../routes/invites.js');
+const { default: gamesRouter, generateTambolaTicket } = await import('../routes/games.js');
+
+describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky Wheel)', () => {
+    let app;
+    let hostId;
+    let hostToken;
+    let outsiderToken;
+    let eventId;
+
+    beforeAll(async () => {
+        await memPool.query(`
+            CREATE TABLE users (
+                id UUID PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                email VARCHAR(255),
+                phone VARCHAR(20),
+                password TEXT NOT NULL,
+                is_admin BOOLEAN DEFAULT false,
+                subscription_tier VARCHAR(20) DEFAULT 'free',
+                subscription_status VARCHAR(20) DEFAULT 'active'
+            );
+            CREATE TABLE events (
+                id UUID PRIMARY KEY,
+                user_id UUID NOT NULL,
+                title VARCHAR(255) NOT NULL,
+                date TIMESTAMP,
+                location VARCHAR(500),
+                description TEXT,
+                data JSONB DEFAULT '{}'::jsonb,
+                cover_image_url TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE guests (
+                id UUID PRIMARY KEY,
+                event_id UUID NOT NULL,
+                name VARCHAR(255) NOT NULL,
+                email VARCHAR(255),
+                phone VARCHAR(50),
+                rsvp BOOLEAN,
+                rsvp_status VARCHAR(20),
+                attended BOOLEAN DEFAULT false,
+                expected_party_size INTEGER DEFAULT 1,
+                dietary_restrictions VARCHAR(255),
+                guest_note VARCHAR(280),
+                song_request VARCHAR(180),
+                bringing_item VARCHAR(180),
+                added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                rsvp_updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+        `);
+
+        hostId = uuidv4();
+        const outsiderId = uuidv4();
+        eventId = uuidv4();
+
+        await memPool.query(
+            `INSERT INTO users (id, name, email, password) VALUES
+             ($1, 'Rakesh Host', 'host@example.com', 'pw'),
+             ($2, 'Outsider User', 'outsider@example.com', 'pw')`,
+            [hostId, outsiderId]
+        );
+        await memPool.query(
+            `INSERT INTO events (id, user_id, title, date, location, description, data)
+             VALUES ($1, $2, 'Avy Turns Double Digits', '2027-01-10T16:00:00.000Z', 'Melbourne', 'Soccer Birthday Party', '{}'::jsonb)`,
+            [eventId, hostId]
+        );
+
+        hostToken = generateToken({ id: hostId, email: 'host@example.com' });
+        outsiderToken = generateToken({ id: outsiderId, email: 'outsider@example.com' });
+
+        app = express();
+        app.use(express.json());
+        app.use('/api', invitesRouter);
+        app.use('/api', gamesRouter);
+    });
+
+    it('generates mathematically authentic 3x9 Indian Tambola tickets across 100 random trials', () => {
+        for (let trial = 0; trial < 100; trial += 1) {
+            const ticket = generateTambolaTicket();
+            expect(ticket).toHaveLength(3);
+
+            let totalNums = 0;
+            for (let r = 0; r < 3; r += 1) {
+                expect(ticket[r]).toHaveLength(9);
+                const rowNums = ticket[r].filter((n) => n !== null);
+                expect(rowNums).toHaveLength(5);
+                totalNums += rowNums.length;
+            }
+            expect(totalNums).toBe(15);
+
+            // Every column 0..8 has 1..3 numbers in its Housie range, strictly ascending top-to-bottom
+            for (let c = 0; c < 9; c += 1) {
+                const colNums = [ticket[0][c], ticket[1][c], ticket[2][c]].filter((n) => n !== null);
+                expect(colNums.length).toBeGreaterThanOrEqual(1);
+                expect(colNums.length).toBeLessThanOrEqual(3);
+
+                const min = c === 0 ? 1 : c * 10;
+                const max = c === 8 ? 90 : c * 10 + 9;
+                for (let i = 0; i < colNums.length; i += 1) {
+                    expect(colNums[i]).toBeGreaterThanOrEqual(min);
+                    expect(colNums[i]).toBeLessThanOrEqual(max);
+                    if (i > 0) {
+                        expect(colNums[i]).toBeGreaterThan(colNums[i - 1]);
+                    }
+                }
+            }
+        }
+    });
+
+    it('runs cheat-proof Live Tambola: blocks forged guestTokens, hides private tickets publicly, rejects bogeys, and auto-verifies real wins', async () => {
+        // Non-host user cannot start a game on someone else's event
+        const badStart = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${outsiderToken}`)
+            .send({ gameType: 'tambola' });
+        expect(badStart.status).toBe(403);
+
+        // Host launches Live Tambola
+        const createRes = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ gameType: 'tambola' });
+        expect(createRes.status).toBe(201);
+        const gameId = createRes.body.game.id;
+
+        // Guest RSVPs on public invite link -> receives (guestId, guestToken)
+        const rsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Karan Mehta', response: 'going', partySize: 2 });
+        const guestId = rsvp.body.guest.id;
+        const guestToken = rsvp.body.guestToken;
+
+        // Forged guestToken cannot join game
+        const forgedJoin = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/join`)
+            .send({ guestId, guestToken: 'f'.repeat(64) });
+        expect(forgedJoin.status).toBe(403);
+        expect(forgedJoin.body.code).toBe('INVALID_GUEST_TOKEN');
+
+        // Legitimate zero-login guest joins & receives server-dealt 3x9 ticket
+        const joinRes = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/join`)
+            .send({ guestId, guestToken });
+        expect(joinRes.status).toBe(200);
+        const myTicket = joinRes.body.game.myPlayer.ticket;
+        expect(myTicket).toHaveLength(3);
+
+        // Anonymous public snapshot NEVER leaks any player's ticket or raw guest UUID
+        const anonSnap = await request(app).get(`/api/public/events/${eventId}/games`);
+        expect(anonSnap.status).toBe(200);
+        expect(anonSnap.body.games[0].myPlayer).toBeUndefined();
+        expect(anonSnap.body.games[0].leaderboard[0].playerKey).not.toBe(guestId);
+
+        // Premature claim before numbers are called is caught as a Bogey!
+        const bogeyRes = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/claim`)
+            .send({ guestId, guestToken, prizeKey: 'top_line' });
+        expect(bogeyRes.status).toBe(200);
+        expect(bogeyRes.body.valid).toBe(false);
+        expect(bogeyRes.body.bogey).toBe(true);
+
+        // Guest marks a valid number on their ticket
+        const firstTicketNum = myTicket[0].find((n) => n !== null);
+        const markRes = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/mark`)
+            .send({ guestId, guestToken, number: firstTicketNum });
+        expect(markRes.status).toBe(200);
+        expect(markRes.body.marked).toContain(firstTicketNum);
+
+        // Host calls numbers until Karan's top row is complete, then Karan claims Top Line!
+        const topRowTargets = new Set(myTicket[0].filter((n) => n !== null));
+        let calledSet = new Set();
+        while (![...topRowTargets].every((n) => calledSet.has(n))) {
+            const drawRes = await request(app)
+                .post(`/api/events/${eventId}/games/${gameId}/action`)
+                .set('Authorization', `Bearer ${hostToken}`)
+                .send({ action: 'draw_number' });
+            expect(drawRes.status).toBe(200);
+            calledSet = new Set(drawRes.body.game.state.calledNumbers);
+        }
+
+        const winClaim = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/claim`)
+            .send({ guestId, guestToken, prizeKey: 'top_line' });
+        expect(winClaim.status).toBe(200);
+        expect(winClaim.body.valid).toBe(true);
+        expect(winClaim.body.winner.winnerName).toBe('Karan M.');
+
+        // Duplicate claim on already-won prize returns 409
+        const dupClaim = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/claim`)
+            .send({ guestId, guestToken, prizeKey: 'top_line' });
+        expect(dupClaim.status).toBe(409);
+    });
+
+    it('runs anti-cheat Live Trivia (hides correctIndex & score delta until host reveal) and caps AI quiz drafts at 5', async () => {
+        const createTrivia = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({
+                gameType: 'trivia',
+                config: { packId: 'soccer_champions' },
+            });
+        expect(createTrivia.status).toBe(201);
+        const triviaId = createTrivia.body.game.id;
+        // Host sees correctIndex
+        const q0Correct = createTrivia.body.game.state.questions[0].correctIndex;
+        expect(Number.isInteger(q0Correct)).toBe(true);
+
+        // Public / Guest snapshot MUST NOT leak correctIndex while question is 'open'
+        const publicOpen = await request(app).get(`/api/public/events/${eventId}/games`);
+        const activePublicTrivia = publicOpen.body.games.find((g) => g.id === triviaId);
+        expect(activePublicTrivia.state.questions[0].correctIndex).toBeUndefined();
+
+        // Guest answers correctly while open -> score stays 0 until host reveals!
+        const rsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Riya Gupta', response: 'going', partySize: 1 });
+        const ansRes = await request(app)
+            .post(`/api/public/events/${eventId}/games/${triviaId}/answer`)
+            .send({
+                guestId: rsvp.body.guest.id,
+                guestToken: rsvp.body.guestToken,
+                choiceIndex: q0Correct,
+            });
+        expect(ansRes.status).toBe(200);
+        expect(ansRes.body.game.myPlayer.score).toBe(0);
+
+        // Host reveals answer -> score tallies > 1000 and correctIndex becomes visible
+        const revealRes = await request(app)
+            .post(`/api/events/${eventId}/games/${triviaId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'reveal_answer' });
+        expect(revealRes.status).toBe(200);
+        expect(revealRes.body.game.leaderboard[0].displayName).toBe('Riya G.');
+        expect(revealRes.body.game.leaderboard[0].score).toBeGreaterThanOrEqual(1000);
+
+        // Optional AI Trivia drafter works and strictly enforces 5-draft cap per event
+        for (let i = 1; i <= 5; i += 1) {
+            const draft = await request(app)
+                .post(`/api/events/${eventId}/games/ai-trivia`)
+                .set('Authorization', `Bearer ${hostToken}`)
+                .send({ topic: 'Soccer World Cup', count: 5 });
+            expect(draft.status).toBe(200);
+            expect(draft.body.questions.length).toBe(5);
+        }
+        const sixthDraft = await request(app)
+            .post(`/api/events/${eventId}/games/ai-trivia`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ topic: 'Extra try', count: 5 });
+        expect(sixthDraft.status).toBe(403);
+        expect(sixthDraft.body.code).toBe('AI_TRIVIA_LIMIT_REACHED');
+    });
+
+    it('runs Guest Lucky Wheel using privacy-safe RSVP names and removes winner on subsequent spin', async () => {
+        const createWheel = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({
+                gameType: 'wheel',
+                config: { wheelMode: 'guests', removeWinnerOnSpin: true },
+            });
+        expect(createWheel.status).toBe(201);
+        const wheelId = createWheel.body.game.id;
+        expect(createWheel.body.game.state.segments).toEqual(['Karan M.', 'Riya G.']);
+
+        const spin1 = await request(app)
+            .post(`/api/events/${eventId}/games/${wheelId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'spin_wheel' });
+        expect(spin1.status).toBe(200);
+        expect(['Karan M.', 'Riya G.']).toContain(spin1.body.game.state.lastSpin.winnerLabel);
+    });
+});

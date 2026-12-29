@@ -259,6 +259,115 @@ Make the copy punchy, culturally resonant, warm, and genuinely exciting for gues
 }
 
 /**
+ * Ultra-low-cost (~$0.0004) optional AI Party Trivia question drafter using gemini-3.1-flash-lite.
+ * Falls back cleanly to $0 curated questions when offline/unconfigured.
+ */
+export async function generatePartyTriviaQuestions(eventData = {}, { topic = '', count = 6 } = {}) {
+  const safeCount = Math.min(10, Math.max(4, Number(count) || 6));
+  const cleanTopic = String(topic || eventData.title || 'Fun Party & Celebration').trim().slice(0, 120);
+
+  const fallbackBuild = () => [
+    {
+      question: `What's the #1 rule at ${eventData.title || 'today’s celebration'}?`,
+      options: ['Have an amazing time!', 'Leave early', 'No smiling allowed', 'Skip the cake'],
+      correctIndex: 0,
+    },
+    {
+      question: 'Which country has won the most FIFA World Cup titles in men’s football?',
+      options: ['Germany', 'Argentina', 'Brazil', 'France'],
+      correctIndex: 2,
+    },
+    {
+      question: 'How many numbers are on a classic 3×9 Indian Tambola (Housie) ticket?',
+      options: ['12 numbers', '15 numbers', '18 numbers', '27 numbers'],
+      correctIndex: 1,
+    },
+    {
+      question: 'Which planet in our solar system is famous for its spectacular icy rings?',
+      options: ['Mars', 'Jupiter', 'Saturn', 'Neptune'],
+      correctIndex: 2,
+    },
+    {
+      question: 'In soccer, what is it called when one player scores 3 goals in a single match?',
+      options: ['Triple Crown', 'Hat-trick', 'Grand Slam', 'Golden Boot'],
+      correctIndex: 1,
+    },
+    {
+      question: 'Which sweet treat is traditionally topped with candles at a birthday celebration?',
+      options: ['Garlic Bread', 'Birthday Cake', 'Caesar Salad', ' Nachos'],
+      correctIndex: 1,
+    },
+  ].slice(0, safeCount);
+
+  if (!hasLiveGeminiKey()) {
+    return fallbackBuild();
+  }
+
+  const schema = {
+    type: 'object',
+    properties: {
+      questions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            question: { type: 'string', description: 'Fun, clear party trivia question (max 140 chars).' },
+            options: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Exactly 4 short answer choices (max 55 chars each).',
+            },
+            correctIndex: {
+              type: 'integer',
+              description: '0-based index (0, 1, 2, or 3) of the correct option.',
+            },
+          },
+          required: ['question', 'options', 'correctIndex'],
+        },
+      },
+    },
+    required: ['questions'],
+  };
+
+  try {
+    const prompt = `Create ${safeCount} lively, family-friendly, crowd-pleasing multiple-choice party trivia questions for a live celebration.
+Event Title: ${eventData.title || 'Party Celebration'}
+Requested Quiz Topic / Theme: ${cleanTopic}
+
+Rules:
+- Exactly 4 short options per question and 1 unambiguous correctIndex (0..3).
+- Keep it fun, upbeat, and enjoyable for mixed ages (kids, friends, and family).
+- Never include personal secrets, offensive content, or obscure trick questions.`;
+
+    const raw = await generateTextWithGemini(prompt, {
+      model: INVITE_TEXT_MODEL,
+      jsonSchema: schema,
+    });
+    const parsed = JSON.parse(cleanJsonResponse(raw));
+    if (!Array.isArray(parsed?.questions) || parsed.questions.length === 0) {
+      return fallbackBuild();
+    }
+    return parsed.questions
+      .slice(0, safeCount)
+      .map((q) => {
+        const opts = Array.isArray(q.options)
+          ? q.options.slice(0, 4).map((o) => String(o || '').trim().slice(0, 80))
+          : [];
+        while (opts.length < 4) opts.push(`Option ${opts.length + 1}`);
+        const idx = Number.isInteger(q.correctIndex) && q.correctIndex >= 0 && q.correctIndex < 4 ? q.correctIndex : 0;
+        return {
+          question: String(q.question || 'Trivia Question').trim().slice(0, 180),
+          options: opts,
+          correctIndex: idx,
+        };
+      });
+  } catch (err) {
+    console.warn('[AI-TRIVIA] Falling back to built-in trivia:', err.message);
+    return fallbackBuild();
+  }
+}
+
+/**
  * Generates a bespoke 1K text-free invitation artwork backdrop using gemini-3.1-flash-lite-image
  * (~$0.0336 per event), then compresses to ~70KB WebP via sharp.
  * Falls back to procedural sharp SVG art only if GEMINI_API_KEY is missing in dev/CI.

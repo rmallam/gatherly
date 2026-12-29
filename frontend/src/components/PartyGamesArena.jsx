@@ -1,0 +1,1935 @@
+import React, { useState, useEffect, useRef, useId } from 'react';
+import confetti from 'canvas-confetti';
+import {
+    Sparkles,
+    Volume2,
+    VolumeX,
+    Share2,
+    Copy,
+    Trophy,
+    Play,
+    Square,
+    RotateCw,
+    Plus,
+    Trash2,
+    Users,
+    CheckCircle2,
+} from 'lucide-react';
+import API_URL from '../config/api';
+import { getGroupInviteUrl } from '../utils/inviteThemes';
+import './PartyGamesArena.css';
+
+const DEFAULT_PRIZES = [
+    { key: 'early_five', label: '⚡ Early Five' },
+    { key: 'top_line', label: '⬆️ Top Line' },
+    { key: 'middle_line', label: '➡️ Middle Line' },
+    { key: 'bottom_line', label: '⬇️ Bottom Line' },
+    { key: 'four_corners', label: '📐 Four Corners' },
+    { key: 'full_house', label: '👑 Full House' },
+];
+
+const WHEEL_COLORS = [
+    '#ec4899',
+    '#8b5cf6',
+    '#f59e0b',
+    '#10b981',
+    '#06b6d4',
+    '#f97316',
+    '#6366f1',
+    '#14b8a6',
+];
+
+function fireGameConfetti() {
+    try {
+        if (
+            typeof window !== 'undefined' &&
+            window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+        ) {
+            return;
+        }
+        confetti({ particleCount: 75, spread: 70, origin: { y: 0.65 } });
+    } catch {
+        // Ignore in headless environments
+    }
+}
+
+function speakAnnouncement(text, enabled) {
+    if (!enabled || !text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+        return;
+    }
+    try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.rate = 0.96;
+        utter.pitch = 1.04;
+        window.speechSynthesis.speak(utter);
+    } catch {
+        // Ignore speech synthesis errors on unsupported WebViews
+    }
+}
+
+/**
+ * Live Interactive Party Games Hub & Zero-Login Guest Arena
+ * - mode="host": Host game launcher & live caller controller (Tambola, Trivia, Lucky Wheel)
+ * - mode="guest": Zero-login guest ticket/controller embedded directly on PublicInvitation
+ */
+const PartyGamesArena = ({
+    event,
+    mode = 'guest',
+    guest = null,
+    guestToken = null,
+    theme = null,
+    onRequireRsvp = null,
+}) => {
+    const uid = useId();
+    const isHost = mode === 'host';
+
+    const [games, setGames] = useState([]);
+    const [activeGameId, setActiveGameId] = useState(null);
+    const [catalog, setCatalog] = useState({ triviaPacks: [], tambolaPrizes: DEFAULT_PRIZES });
+    const [loading, setLoading] = useState(true);
+    const [busyAction, setBusyAction] = useState(false);
+    const [bannerMsg, setBannerMsg] = useState('');
+    const [errorMsg, setErrorMsg] = useState('');
+    const [copiedLink, setCopiedLink] = useState(false);
+
+    // Host launcher state
+    const [launcherTab, setLauncherTab] = useState('tambola'); // 'tambola' | 'trivia' | 'wheel'
+    const [selectedPrizes, setSelectedPrizes] = useState(DEFAULT_PRIZES.map((p) => p.key));
+    const [selectedPackId, setSelectedPackId] = useState('soccer_champions');
+    const [triviaQuestions, setTriviaQuestions] = useState([]);
+    const [aiTopic, setAiTopic] = useState('');
+    const [aiDrafting, setAiDrafting] = useState(false);
+    const [wheelMode, setWheelMode] = useState('guests'); // 'guests' | 'dares'
+    const [removeWinnerOnSpin, setRemoveWinnerOnSpin] = useState(true);
+    const [customWheelText, setCustomWheelText] = useState('');
+
+    // Host live caller helpers
+    const [voiceEnabled, setVoiceEnabled] = useState(isHost);
+    const [autoCall, setAutoCall] = useState(false);
+
+    // Track last announced numbers/spins/claims so SSE updates trigger voice/confetti exactly once
+    const lastSpokenNumberRef = useRef(null);
+    const lastClaimKeyRef = useRef(null);
+    const lastSpinIdRef = useRef(null);
+    const [wheelRotation, setWheelRotation] = useState(0);
+
+    const accentColor = theme?.accent || '#818cf8';
+    const buttonBg = theme?.buttonBg || 'linear-gradient(135deg, #6366f1, #8b5cf6)';
+    const buttonText = theme?.buttonText || '#ffffff';
+    const borderColor = theme?.cardBorder || 'rgba(255, 255, 255, 0.14)';
+    const primaryText = theme?.textPrimary || '#f8fafc';
+    const secondaryText = theme?.textSecondary || '#94a3b8';
+
+    const activeGame =
+        games.find((g) => g.id === activeGameId) ||
+        games.find((g) => g.status === 'live' || g.status === 'lobby') ||
+        null;
+
+    const getRequestHeaders = (json = false) => {
+        const headers = json ? { 'Content-Type': 'application/json' } : {};
+        if (isHost) {
+            const jwt = typeof window !== 'undefined' ? window.localStorage?.getItem?.('token') : null;
+            if (jwt) headers.Authorization = `Bearer ${jwt}`;
+        } else if (guestToken) {
+            headers['x-guest-token'] = guestToken;
+        }
+        return headers;
+    };
+
+    const fetchGamesSnapshot = async () => {
+        if (!event?.id) return;
+        try {
+            const qs =
+                !isHost && guest?.id && guestToken
+                    ? `?guestId=${encodeURIComponent(guest.id)}`
+                    : '';
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/games${qs}`,
+                { headers: getRequestHeaders(false) }
+            );
+            if (!res.ok) return;
+            const data = await res.json();
+            if (Array.isArray(data.games)) {
+                setGames(data.games);
+                setActiveGameId(data.activeGameId || null);
+            }
+        } catch {
+            // Ignore transient mobile network blips
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    // Load built-in free catalog for Host launcher
+    useEffect(() => {
+        if (!isHost) return;
+        let cancelled = false;
+        (async () => {
+            try {
+                const res = await fetch(`${API_URL}/games/catalog`);
+                if (!res.ok || cancelled) return;
+                const data = await res.json();
+                setCatalog({
+                    tambolaPrizes: data.tambolaPrizes || DEFAULT_PRIZES,
+                    triviaPacks: data.triviaPacks || [],
+                    wheelDares: data.wheelDares || [],
+                });
+                if (data.triviaPacks?.length > 0) {
+                    setTriviaQuestions(data.triviaPacks[0].questions || []);
+                }
+            } catch {
+                // Ignore catalog fetch error
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [isHost]);
+
+    // Initial load + Real-Time SSE stream subscription (+ fallback poll)
+    useEffect(() => {
+        if (!event?.id) return;
+        fetchGamesSnapshot();
+
+        let es = null;
+        if (typeof EventSource !== 'undefined') {
+            try {
+                es = new EventSource(
+                    `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/stream`
+                );
+                es.addEventListener('games_update', () => {
+                    // Fetch personalized snapshot so Host answers / Guest myPlayer ticket stay hydrated securely
+                    fetchGamesSnapshot();
+                });
+            } catch {
+                es = null;
+            }
+        }
+
+        const pollTimer = setInterval(() => {
+            fetchGamesSnapshot();
+        }, 7000);
+
+        return () => {
+            clearInterval(pollTimer);
+            if (es) es.close();
+        };
+    }, [event?.id, guest?.id, guestToken]);
+
+    // React to live Tambola calls, Prize Claims, and Wheel Spins
+    useEffect(() => {
+        if (!activeGame) return;
+
+        if (activeGame.gameType === 'tambola') {
+            const lastNum = activeGame.state?.lastNumber;
+            const callout = activeGame.state?.lastCallout;
+            if (lastNum && lastSpokenNumberRef.current !== `${activeGame.id}:${lastNum}`) {
+                const hadPrev = lastSpokenNumberRef.current !== null;
+                lastSpokenNumberRef.current = `${activeGame.id}:${lastNum}`;
+                if (hadPrev && isHost && voiceEnabled) {
+                    speakAnnouncement(`${callout || `Number ${lastNum}`}`, true);
+                }
+            }
+
+            const claimEv = activeGame.state?.lastClaimEvent;
+            if (claimEv?.claimedAt && lastClaimKeyRef.current !== claimEv.claimedAt) {
+                const hadPrevClaim = lastClaimKeyRef.current !== null;
+                lastClaimKeyRef.current = claimEv.claimedAt;
+                if (hadPrevClaim) {
+                    fireGameConfetti();
+                    setBannerMsg(`🏆 ${claimEv.winnerName} won ${claimEv.prizeLabel}!`);
+                    if (isHost && voiceEnabled) {
+                        speakAnnouncement(
+                            `Winner! ${claimEv.winnerName} has claimed ${claimEv.prizeLabel.replace(/[^\w\s]/g, '')}!`,
+                            true
+                        );
+                    }
+                }
+            }
+        }
+
+        if (activeGame.gameType === 'wheel') {
+            const spin = activeGame.state?.lastSpin;
+            const segments = activeGame.state?.segments || [];
+            if (spin?.spinId && lastSpinIdRef.current !== spin.spinId && segments.length > 0) {
+                lastSpinIdRef.current = spin.spinId;
+                const sliceAngle = 360 / segments.length;
+                const targetAngle = 360 - (spin.winnerIndex * sliceAngle + sliceAngle / 2);
+                setWheelRotation((prev) => {
+                    const nextBase = prev + 1440; // 4 full dramatic spins
+                    const mod = nextBase % 360;
+                    return nextBase + ((targetAngle - mod + 360) % 360);
+                });
+                setTimeout(() => {
+                    fireGameConfetti();
+                    if (isHost && voiceEnabled) {
+                        speakAnnouncement(`Winner: ${spin.winnerLabel.replace(/[^\w\s!?.,'-]/g, '')}`, true);
+                    }
+                }, 2900);
+            }
+        }
+    }, [activeGame?.id, activeGame?.updatedAt, activeGame?.state?.lastNumber, activeGame?.state?.lastSpin?.spinId]);
+
+    // Optional hands-free 8s Tambola Auto-Caller for Host
+    useEffect(() => {
+        if (
+            !isHost ||
+            !autoCall ||
+            !activeGame ||
+            activeGame.gameType !== 'tambola' ||
+            activeGame.status !== 'live'
+        ) {
+            return;
+        }
+        const timer = setInterval(() => {
+            handleHostAction('draw_number');
+        }, 8000);
+        return () => clearInterval(timer);
+    }, [isHost, autoCall, activeGame?.id, activeGame?.status]);
+
+    // Keep pre-party public invitations completely clean when no game has been started yet
+    const hasLiveOrLobbyGame = Boolean(
+        activeGame && (activeGame.status === 'live' || activeGame.status === 'lobby')
+    );
+    const urlWantsGames =
+        typeof window !== 'undefined' && window.location?.hash === '#games';
+
+    if (!isHost && !hasLiveOrLobbyGame && !urlWantsGames) {
+        return null;
+    }
+
+    const handleSelectTriviaPack = (packId) => {
+        setSelectedPackId(packId);
+        const found = catalog.triviaPacks.find((p) => p.id === packId);
+        if (found) {
+            setTriviaQuestions(found.questions.map((q) => ({ ...q, options: [...q.options] })));
+        }
+    };
+
+    const handleAiDraftTrivia = async () => {
+        setAiDrafting(true);
+        setErrorMsg('');
+        setBannerMsg('');
+        try {
+            const res = await fetch(
+                `${API_URL}/events/${encodeURIComponent(event.id)}/games/ai-trivia`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({
+                        topic: aiTopic.trim() || event.title,
+                        count: 6,
+                    }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Could not draft quiz questions');
+            setSelectedPackId('custom');
+            setTriviaQuestions(data.questions || []);
+            setBannerMsg(
+                `✨ Drafted ${data.questions?.length || 6} custom trivia questions! (${data.aiTriviaCredits?.remaining ?? 0} free AI drafts left)`
+            );
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setAiDrafting(false);
+        }
+    };
+
+    const handleLaunchGame = async (gameType) => {
+        setBusyAction(true);
+        setErrorMsg('');
+        setBannerMsg('');
+        setAutoCall(false);
+        try {
+            let config = {};
+            if (gameType === 'tambola') {
+                config = { enabledPrizes: selectedPrizes };
+            } else if (gameType === 'trivia') {
+                config = {
+                    packId: selectedPackId,
+                    questions: triviaQuestions,
+                };
+            } else if (gameType === 'wheel') {
+                const customLines = customWheelText
+                    .split('\n')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                config = {
+                    wheelMode,
+                    removeWinnerOnSpin,
+                    ...(customLines.length >= 2 ? { segments: customLines } : {}),
+                };
+            }
+
+            const res = await fetch(`${API_URL}/events/${encodeURIComponent(event.id)}/games`, {
+                method: 'POST',
+                headers: getRequestHeaders(true),
+                body: JSON.stringify({ gameType, config }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Could not launch game');
+            await fetchGamesSnapshot();
+            setBannerMsg('🎲 Game is LIVE! Guests can play right now from your invite link.');
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    const handleHostAction = async (action) => {
+        if (!activeGame) return;
+        setBusyAction(true);
+        setErrorMsg('');
+        try {
+            if (action === 'finish' || action === 'delete') {
+                setAutoCall(false);
+            }
+            const res = await fetch(
+                `${API_URL}/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/action`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ action }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Action failed');
+            await fetchGamesSnapshot();
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    const ensureGuestReady = () => {
+        const guestStatus =
+            guest?.rsvp_status ||
+            (guest?.rsvp === true ? 'going' : guest?.rsvp === false ? 'declined' : null);
+        if (!guest?.id || !guestToken || guestStatus === 'declined') {
+            setErrorMsg(
+                'Tap "Going" and enter your name above first (takes 5 seconds!) so we can deal your personal game ticket.'
+            );
+            onRequireRsvp?.();
+            return false;
+        }
+        return true;
+    };
+
+    const handleGuestJoin = async () => {
+        if (!activeGame || !ensureGuestReady()) return;
+        setBusyAction(true);
+        setErrorMsg('');
+        setBannerMsg('');
+        try {
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/join`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ guestId: guest.id, guestToken }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Could not join game');
+            await fetchGamesSnapshot();
+            setBannerMsg("🎟️ You're in! Good luck!");
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    const handleGuestToggleMark = async (num) => {
+        if (!activeGame || !guest?.id || !guestToken) return;
+        try {
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/mark`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ guestId: guest.id, guestToken, number: num }),
+                }
+            );
+            if (res.ok) {
+                const data = await res.json();
+                setGames((prev) =>
+                    prev.map((g) =>
+                        g.id === activeGame.id && g.myPlayer
+                            ? { ...g, myPlayer: { ...g.myPlayer, marked: data.marked } }
+                            : g
+                    )
+                );
+            }
+        } catch {
+            // Ignore transient mark failure
+        }
+    };
+
+    const handleGuestClaimPrize = async (prizeKey) => {
+        if (!activeGame || !ensureGuestReady()) return;
+        setBusyAction(true);
+        setErrorMsg('');
+        setBannerMsg('');
+        try {
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/claim`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ guestId: guest.id, guestToken, prizeKey }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Claim check failed');
+            if (data.valid) {
+                fireGameConfetti();
+                setBannerMsg(data.message || '🎉 Prize claimed!');
+                await fetchGamesSnapshot();
+            } else {
+                setErrorMsg(data.message || 'Not quite yet — check called numbers!');
+            }
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    const handleGuestTriviaAnswer = async (choiceIndex) => {
+        if (!activeGame || !ensureGuestReady()) return;
+        setBusyAction(true);
+        setErrorMsg('');
+        try {
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/answer`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ guestId: guest.id, guestToken, choiceIndex }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Could not submit answer');
+            await fetchGamesSnapshot();
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    const gameRoomUrl = `${getGroupInviteUrl(event?.id)}#games`;
+
+    const handleShareGameWhatsApp = () => {
+        const gameName = activeGame?.title || 'Live Party Games (Tambola & Trivia!)';
+        const msg = `🎲 We're playing *${gameName}* live right now! Tap our invite link on your phone to join instantly (no app install or login needed):\n👉 ${gameRoomUrl}`;
+        const link = document.createElement('a');
+        link.href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    };
+
+    const handleCopyGameLink = () => {
+        navigator.clipboard?.writeText?.(gameRoomUrl).catch(() => {});
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2000);
+    };
+
+    // Render SVG Wheel Disc
+    const renderWheelSvg = (segments = []) => {
+        const items = segments.length > 0 ? segments : ['Spin Ready'];
+        const count = items.length;
+        const cx = 150;
+        const cy = 150;
+        const r = 144;
+
+        return (
+            <div className="lucky-wheel-stage">
+                <div className="lucky-wheel-pointer" />
+                <svg
+                    viewBox="0 0 300 300"
+                    className="lucky-wheel-disc"
+                    style={{ transform: `rotate(${wheelRotation}deg)` }}
+                    aria-label="Party Lucky Wheel"
+                >
+                    {items.map((label, idx) => {
+                        const startDeg = (idx * 360) / count - 90;
+                        const endDeg = ((idx + 1) * 360) / count - 90;
+                        const startRad = (startDeg * Math.PI) / 180;
+                        const endRad = (endDeg * Math.PI) / 180;
+                        const x1 = cx + r * Math.cos(startRad);
+                        const y1 = cy + r * Math.sin(startRad);
+                        const x2 = cx + r * Math.cos(endRad);
+                        const y2 = cy + r * Math.sin(endRad);
+                        const largeArc = 360 / count > 180 ? 1 : 0;
+                        const midDeg = (startDeg + endDeg) / 2;
+                        const shortLabel =
+                            String(label).length > 16
+                                ? `${String(label).slice(0, 15)}…`
+                                : String(label);
+
+                        return (
+                            <g key={`${label}-${idx}`}>
+                                <path
+                                    d={
+                                        count === 1
+                                            ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
+                                            : `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`
+                                    }
+                                    fill={WHEEL_COLORS[idx % WHEEL_COLORS.length]}
+                                    stroke="rgba(255,255,255,0.3)"
+                                    strokeWidth="1.5"
+                                />
+                                <text
+                                    x={cx + r * 0.6}
+                                    y={cy}
+                                    fill="#ffffff"
+                                    fontSize={count > 12 ? '9' : '11'}
+                                    fontWeight="800"
+                                    textAnchor="middle"
+                                    dominantBaseline="middle"
+                                    transform={`rotate(${midDeg}, ${cx}, ${cy})`}
+                                >
+                                    {shortLabel}
+                                </text>
+                            </g>
+                        );
+                    })}
+                    <circle cx={cx} cy={cy} r="22" fill="#0f172a" stroke="#facc15" strokeWidth="4" />
+                    <text
+                        x={cx}
+                        y={cy + 1}
+                        fill="#facc15"
+                        fontSize="14"
+                        fontWeight="900"
+                        textAnchor="middle"
+                        dominantBaseline="middle"
+                    >
+                        ★
+                    </text>
+                </svg>
+            </div>
+        );
+    };
+
+    return (
+        <section
+            className={`party-games-wrap ${!isHost ? 'public-invite-glass-card' : ''}`}
+            id="games"
+            style={
+                !isHost
+                    ? {
+                          background: theme?.cardBg || 'rgba(17, 13, 38, 0.82)',
+                          border: `1px solid ${borderColor}`,
+                          color: primaryText,
+                          fontFamily: theme?.bodyFont || 'inherit',
+                      }
+                    : undefined
+            }
+        >
+            <div className="party-games-header">
+                <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <h3
+                            style={{
+                                margin: 0,
+                                fontSize: isHost ? '1.15rem' : '1.05rem',
+                                fontWeight: 800,
+                                color: primaryText,
+                            }}
+                        >
+                            🎲 {isHost ? 'Live Party Games Console' : activeGame?.title || 'Live Party Games'}
+                        </h3>
+                        {activeGame?.status === 'live' && (
+                            <span className="party-games-live-pill">
+                                <span className="party-games-live-dot" /> Live • {activeGame.playerCount || 0} Playing
+                            </span>
+                        )}
+                    </div>
+                    <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: secondaryText }}>
+                        {isHost
+                            ? 'Zero paper, zero app downloads for guests, $0 to play — everyone joins right from your WhatsApp invite link!'
+                            : 'Play live right here on your phone — zero app download or login needed!'}
+                    </p>
+                </div>
+
+                {isHost && (
+                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <button
+                            type="button"
+                            onClick={handleCopyGameLink}
+                            style={{
+                                minHeight: 38,
+                                padding: '0.4rem 0.75rem',
+                                borderRadius: 10,
+                                border: '1px solid rgba(255,255,255,0.16)',
+                                background: 'rgba(15, 23, 42, 0.6)',
+                                color: '#e2e8f0',
+                                fontWeight: 700,
+                                fontSize: '0.78rem',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                            }}
+                        >
+                            <Copy size={13} /> {copiedLink ? 'Copied!' : 'Copy Link'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={handleShareGameWhatsApp}
+                            style={{
+                                minHeight: 38,
+                                padding: '0.4rem 0.85rem',
+                                borderRadius: 10,
+                                border: 'none',
+                                background: '#25D366',
+                                color: '#052e16',
+                                fontWeight: 800,
+                                fontSize: '0.78rem',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 5,
+                            }}
+                        >
+                            <Share2 size={14} /> Invite Room on WhatsApp
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            {bannerMsg && (
+                <div
+                    role="status"
+                    style={{
+                        padding: '0.65rem 0.85rem',
+                        borderRadius: 12,
+                        background: 'rgba(16, 185, 129, 0.16)',
+                        border: '1px solid rgba(16, 185, 129, 0.4)',
+                        color: theme?.isLight ? '#065f46' : '#a7f3d0',
+                        fontSize: '0.84rem',
+                        fontWeight: 700,
+                    }}
+                >
+                    {bannerMsg}
+                </div>
+            )}
+
+            {errorMsg && (
+                <div
+                    role="alert"
+                    style={{
+                        padding: '0.65rem 0.85rem',
+                        borderRadius: 12,
+                        background: 'rgba(239, 68, 68, 0.15)',
+                        border: '1px solid rgba(239, 68, 68, 0.42)',
+                        color: theme?.isLight ? '#991b1b' : '#fecaca',
+                        fontSize: '0.84rem',
+                        fontWeight: 600,
+                    }}
+                >
+                    {errorMsg}
+                </div>
+            )}
+
+            {/* ================================================================ */}
+            {/* ACTIVE LIVE GAME CONTROLLER (HOST OR GUEST)                      */}
+            {/* ================================================================ */}
+            {activeGame && activeGame.status !== 'finished' && (
+                <div
+                    style={{
+                        padding: '1rem',
+                        borderRadius: 18,
+                        border: `1.5px solid ${accentColor}`,
+                        background: theme?.isLight
+                            ? 'rgba(255, 255, 255, 0.78)'
+                            : 'rgba(12, 16, 34, 0.72)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.9rem',
+                    }}
+                >
+                    {/* ---------------- 1. TAMBOLA / HOUSIE ---------------- */}
+                    {activeGame.gameType === 'tambola' && (
+                        <>
+                            {/* Live Called Number Banner */}
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    flexWrap: 'wrap',
+                                    gap: '0.75rem',
+                                    padding: '0.75rem 0.9rem',
+                                    borderRadius: 14,
+                                    background: 'rgba(245, 158, 11, 0.14)',
+                                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                                }}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                    <div
+                                        style={{
+                                            width: 54,
+                                            height: 54,
+                                            borderRadius: '50%',
+                                            background: 'linear-gradient(135deg, #f59e0b, #ea580c)',
+                                            color: '#ffffff',
+                                            fontWeight: 900,
+                                            fontSize: '1.45rem',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            boxShadow: '0 6px 18px rgba(245, 158, 11, 0.35)',
+                                            flexShrink: 0,
+                                        }}
+                                    >
+                                        {activeGame.state?.lastNumber || '—'}
+                                    </div>
+                                    <div>
+                                        <div
+                                            style={{
+                                                fontSize: '0.72rem',
+                                                fontWeight: 800,
+                                                textTransform: 'uppercase',
+                                                letterSpacing: '0.06em',
+                                                color: '#f59e0b',
+                                            }}
+                                        >
+                                            {activeGame.state?.calledNumbers?.length || 0} / 90 Numbers Called
+                                        </div>
+                                        <div style={{ fontSize: '0.96rem', fontWeight: 800, color: primaryText }}>
+                                            {activeGame.state?.lastCallout || 'Waiting for first number…'}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Recent 6 numbers */}
+                                {activeGame.state?.calledNumbers?.length > 1 && (
+                                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                                        {activeGame.state.calledNumbers
+                                            .slice(-7, -1)
+                                            .reverse()
+                                            .map((n) => (
+                                                <span
+                                                    key={n}
+                                                    style={{
+                                                        padding: '3px 8px',
+                                                        borderRadius: 999,
+                                                        background: 'rgba(128,128,128,0.2)',
+                                                        fontSize: '0.76rem',
+                                                        fontWeight: 700,
+                                                        color: primaryText,
+                                                    }}
+                                                >
+                                                    {n}
+                                                </span>
+                                            ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            {isHost ? (
+                                <>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
+                                        <button
+                                            type="button"
+                                            disabled={busyAction || (activeGame.state?.calledNumbers?.length || 0) >= 90}
+                                            onClick={() => handleHostAction('draw_number')}
+                                            style={{
+                                                flex: '2 1 190px',
+                                                minHeight: 48,
+                                                borderRadius: 13,
+                                                border: 'none',
+                                                background: 'linear-gradient(135deg, #f59e0b, #ea580c)',
+                                                color: '#ffffff',
+                                                fontWeight: 900,
+                                                fontSize: '0.96rem',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            🎱 Call Next Number
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setVoiceEnabled((v) => !v)}
+                                            style={{
+                                                minHeight: 48,
+                                                padding: '0 0.85rem',
+                                                borderRadius: 13,
+                                                border: '1px solid rgba(255,255,255,0.18)',
+                                                background: voiceEnabled
+                                                    ? 'rgba(99, 102, 241, 0.25)'
+                                                    : 'rgba(15,23,42,0.5)',
+                                                color: '#e2e8f0',
+                                                fontWeight: 700,
+                                                fontSize: '0.8rem',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 6,
+                                            }}
+                                        >
+                                            {voiceEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                                            {voiceEnabled ? 'Voice ON' : 'Voice Muted'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setAutoCall((a) => !a)}
+                                            style={{
+                                                minHeight: 48,
+                                                padding: '0 0.85rem',
+                                                borderRadius: 13,
+                                                border: '1px solid rgba(255,255,255,0.18)',
+                                                background: autoCall
+                                                    ? 'rgba(16, 185, 129, 0.25)'
+                                                    : 'rgba(15,23,42,0.5)',
+                                                color: '#e2e8f0',
+                                                fontWeight: 700,
+                                                fontSize: '0.8rem',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 6,
+                                            }}
+                                        >
+                                            {autoCall ? <Square size={14} /> : <Play size={14} />}
+                                            {autoCall ? 'Stop Auto (8s)' : 'Auto-Call (8s)'}
+                                        </button>
+                                    </div>
+
+                                    {/* Live Prize Status Strip */}
+                                    <div className="tambola-prizes-grid">
+                                        {DEFAULT_PRIZES.filter((p) =>
+                                            (activeGame.state?.enabledPrizes || []).includes(p.key)
+                                        ).map((p) => {
+                                            const won = activeGame.state?.prizes?.[p.key];
+                                            return (
+                                                <div
+                                                    key={p.key}
+                                                    style={{
+                                                        padding: '0.5rem 0.65rem',
+                                                        borderRadius: 11,
+                                                        background: won
+                                                            ? 'rgba(16, 185, 129, 0.16)'
+                                                            : 'rgba(255,255,255,0.05)',
+                                                        border: `1px solid ${
+                                                            won
+                                                                ? 'rgba(16, 185, 129, 0.45)'
+                                                                : 'rgba(255,255,255,0.1)'
+                                                        }`,
+                                                        fontSize: '0.78rem',
+                                                    }}
+                                                >
+                                                    <div style={{ fontWeight: 800, color: '#f8fafc' }}>
+                                                        {p.label}
+                                                    </div>
+                                                    <div
+                                                        style={{
+                                                            color: won ? '#34d399' : '#94a3b8',
+                                                            fontWeight: 700,
+                                                            fontSize: '0.73rem',
+                                                        }}
+                                                    >
+                                                        {won ? `🏆 ${won.winnerName}` : 'Up for grabs'}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+
+                                    {/* 1..90 Master Board */}
+                                    <details open>
+                                        <summary
+                                            style={{
+                                                fontSize: '0.78rem',
+                                                fontWeight: 700,
+                                                color: '#cbd5e1',
+                                                cursor: 'pointer',
+                                                marginBottom: '0.45rem',
+                                            }}
+                                        >
+                                            1–90 Tambola Caller Board
+                                        </summary>
+                                        <div className="tambola-master-board">
+                                            {Array.from({ length: 90 }, (_, idx) => idx + 1).map((n) => {
+                                                const isCalled = (
+                                                    activeGame.state?.calledNumbers || []
+                                                ).includes(n);
+                                                const isLatest = activeGame.state?.lastNumber === n;
+                                                return (
+                                                    <div
+                                                        key={n}
+                                                        className={`tambola-board-num ${
+                                                            isCalled ? 'is-called' : ''
+                                                        } ${isLatest ? 'is-latest' : ''}`}
+                                                    >
+                                                        {n}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </details>
+                                </>
+                            ) : !activeGame.myPlayer?.ticket ? (
+                                <button
+                                    type="button"
+                                    disabled={busyAction}
+                                    onClick={handleGuestJoin}
+                                    style={{
+                                        minHeight: 50,
+                                        borderRadius: 14,
+                                        border: 'none',
+                                        background: buttonBg,
+                                        color: buttonText,
+                                        fontWeight: 900,
+                                        fontSize: '0.98rem',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    {busyAction
+                                        ? 'Dealing Your Ticket…'
+                                        : '🎟️ Get My Free Tambola Ticket'}
+                                </button>
+                            ) : (
+                                <>
+                                    {/* Guest's Personal 3x9 Interactive Tambola Ticket */}
+                                    <div className="tambola-ticket-card">
+                                        <div
+                                            style={{
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                marginBottom: '0.5rem',
+                                                fontSize: '0.75rem',
+                                                color: '#fde68a',
+                                                fontWeight: 800,
+                                            }}
+                                        >
+                                            <span>🎟️ {activeGame.myPlayer.displayName}&apos;s Ticket</span>
+                                            <span>Tap called numbers to mark</span>
+                                        </div>
+                                        <div className="tambola-ticket-grid">
+                                            {activeGame.myPlayer.ticket.map((row, rIdx) =>
+                                                row.map((val, cIdx) => {
+                                                    if (val === null) {
+                                                        return (
+                                                            <div
+                                                                key={`${rIdx}-${cIdx}`}
+                                                                className="tambola-cell tambola-cell-empty"
+                                                            />
+                                                        );
+                                                    }
+                                                    const isMarked = (
+                                                        activeGame.myPlayer.marked || []
+                                                    ).includes(val);
+                                                    const isCalled = (
+                                                        activeGame.state?.calledNumbers || []
+                                                    ).includes(val);
+                                                    return (
+                                                        <button
+                                                            key={`${rIdx}-${cIdx}`}
+                                                            type="button"
+                                                            onClick={() => handleGuestToggleMark(val)}
+                                                            aria-pressed={isMarked}
+                                                            className={`tambola-cell tambola-cell-num ${
+                                                                isCalled ? 'tambola-cell-called' : ''
+                                                            } ${isMarked ? 'tambola-cell-marked' : ''}`}
+                                                        >
+                                                            {val}
+                                                        </button>
+                                                    );
+                                                })
+                                            )}
+                                        </div>
+                                    </div>
+
+                                    {/* 1-Tap Auto-Verified Prize Claim Buttons */}
+                                    <div>
+                                        <div
+                                            style={{
+                                                fontSize: '0.76rem',
+                                                fontWeight: 800,
+                                                color: secondaryText,
+                                                marginBottom: '0.4rem',
+                                                textTransform: 'uppercase',
+                                                letterSpacing: '0.05em',
+                                            }}
+                                        >
+                                            Completed a pattern? Tap to auto-verify &amp; claim!
+                                        </div>
+                                        <div className="tambola-prizes-grid">
+                                            {DEFAULT_PRIZES.filter((p) =>
+                                                (activeGame.state?.enabledPrizes || []).includes(p.key)
+                                            ).map((p) => {
+                                                const won = activeGame.state?.prizes?.[p.key];
+                                                return (
+                                                    <button
+                                                        key={p.key}
+                                                        type="button"
+                                                        disabled={Boolean(won) || busyAction}
+                                                        onClick={() => handleGuestClaimPrize(p.key)}
+                                                        style={{
+                                                            minHeight: 44,
+                                                            padding: '0.45rem 0.6rem',
+                                                            borderRadius: 11,
+                                                            border: `1px solid ${
+                                                                won
+                                                                    ? 'rgba(16, 185, 129, 0.45)'
+                                                                    : borderColor
+                                                            }`,
+                                                            background: won
+                                                                ? 'rgba(16, 185, 129, 0.16)'
+                                                                : 'rgba(128,128,128,0.14)',
+                                                            color: primaryText,
+                                                            fontWeight: 800,
+                                                            fontSize: '0.78rem',
+                                                            cursor: won ? 'default' : 'pointer',
+                                                            textAlign: 'left',
+                                                        }}
+                                                    >
+                                                        <div>{p.label}</div>
+                                                        <div
+                                                            style={{
+                                                                fontSize: '0.7rem',
+                                                                color: won ? '#10b981' : accentColor,
+                                                            }}
+                                                        >
+                                                            {won ? `🏆 ${won.winnerName}` : 'Tap to Claim'}
+                                                        </div>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                </>
+                            )}
+                        </>
+                    )}
+
+                    {/* ---------------- 2. LIVE PARTY TRIVIA ---------------- */}
+                    {activeGame.gameType === 'trivia' && (() => {
+                        const qIdx = activeGame.state?.currentQuestionIndex ?? 0;
+                        const totalQ = activeGame.state?.totalQuestions || 0;
+                        const qObj = (activeGame.state?.questions || [])[qIdx];
+                        const qStatus = activeGame.state?.questionStatus || 'open';
+                        const myAnswerObj =
+                            activeGame.myPlayer?.marked &&
+                            typeof activeGame.myPlayer.marked === 'object'
+                                ? activeGame.myPlayer.marked[String(qIdx)]
+                                : null;
+
+                        return (
+                            <>
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        justifyContent: 'space-between',
+                                        alignItems: 'center',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 800,
+                                        color: accentColor,
+                                    }}
+                                >
+                                    <span>
+                                        Question {Math.min(qIdx + 1, totalQ)} of {totalQ}
+                                    </span>
+                                    {!isHost && activeGame.myPlayer && (
+                                        <span>⭐ Your Score: {activeGame.myPlayer.score || 0} pts</span>
+                                    )}
+                                </div>
+
+                                {qObj && (
+                                    <>
+                                        <div
+                                            style={{
+                                                fontSize: '1.05rem',
+                                                fontWeight: 800,
+                                                color: primaryText,
+                                                lineHeight: 1.35,
+                                            }}
+                                        >
+                                            {qObj.question}
+                                        </div>
+
+                                        <div className="trivia-options-grid">
+                                            {(qObj.options || []).map((opt, idx) => {
+                                                const letter = ['A', 'B', 'C', 'D'][idx] || '?';
+                                                const isMyChoice = myAnswerObj?.choiceIndex === idx;
+                                                const isRevealed = qStatus === 'revealed' || isHost;
+                                                const isCorrect =
+                                                    isRevealed && qObj.correctIndex === idx;
+
+                                                let bg = 'rgba(128, 128, 128, 0.14)';
+                                                let bdr = borderColor;
+                                                if (qStatus === 'revealed') {
+                                                    if (isCorrect) {
+                                                        bg = 'rgba(16, 185, 129, 0.25)';
+                                                        bdr = '#10b981';
+                                                    } else if (isMyChoice) {
+                                                        bg = 'rgba(239, 68, 68, 0.22)';
+                                                        bdr = '#ef4444';
+                                                    }
+                                                } else if (isMyChoice) {
+                                                    bg = 'rgba(99, 102, 241, 0.28)';
+                                                    bdr = accentColor;
+                                                }
+
+                                                return (
+                                                    <button
+                                                        key={idx}
+                                                        type="button"
+                                                        disabled={
+                                                            isHost ||
+                                                            qStatus !== 'open' ||
+                                                            Boolean(myAnswerObj) ||
+                                                            busyAction
+                                                        }
+                                                        onClick={() => handleGuestTriviaAnswer(idx)}
+                                                        className="trivia-option-btn"
+                                                        style={{
+                                                            background: bg,
+                                                            border: `1.5px solid ${bdr}`,
+                                                            color: primaryText,
+                                                        }}
+                                                    >
+                                                        <span
+                                                            style={{
+                                                                width: 26,
+                                                                height: 26,
+                                                                borderRadius: 8,
+                                                                background: 'rgba(0,0,0,0.25)',
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'center',
+                                                                fontSize: '0.78rem',
+                                                                flexShrink: 0,
+                                                            }}
+                                                        >
+                                                            {letter}
+                                                        </span>
+                                                        <span style={{ flex: 1 }}>{opt}</span>
+                                                        {qStatus === 'revealed' && isCorrect && (
+                                                            <CheckCircle2
+                                                                size={18}
+                                                                style={{ color: '#10b981', flexShrink: 0 }}
+                                                            />
+                                                        )}
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+
+                                        {!isHost && myAnswerObj && qStatus === 'open' && (
+                                            <div
+                                                style={{
+                                                    fontSize: '0.82rem',
+                                                    fontWeight: 700,
+                                                    color: accentColor,
+                                                    textAlign: 'center',
+                                                }}
+                                            >
+                                                🔒 Answer locked! Waiting for host to reveal…
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+
+                                {isHost && (
+                                    <div style={{ display: 'flex', gap: '0.55rem', flexWrap: 'wrap' }}>
+                                        {qStatus === 'open' ? (
+                                            <button
+                                                type="button"
+                                                disabled={busyAction}
+                                                onClick={() => handleHostAction('reveal_answer')}
+                                                style={{
+                                                    flex: 1,
+                                                    minHeight: 46,
+                                                    borderRadius: 12,
+                                                    border: 'none',
+                                                    background: 'linear-gradient(135deg, #10b981, #059669)',
+                                                    color: '#ffffff',
+                                                    fontWeight: 800,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                👀 Reveal Answer &amp; Update Scores
+                                            </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                disabled={busyAction}
+                                                onClick={() => handleHostAction('next_question')}
+                                                style={{
+                                                    flex: 1,
+                                                    minHeight: 46,
+                                                    borderRadius: 12,
+                                                    border: 'none',
+                                                    background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                                                    color: '#ffffff',
+                                                    fontWeight: 800,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                {qIdx + 1 >= totalQ
+                                                    ? '🏁 Finish Quiz & Crown Winner'
+                                                    : '➡️ Next Question'}
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Top 5 Live Leaderboard */}
+                                {activeGame.leaderboard?.length > 0 && (
+                                    <div
+                                        style={{
+                                            padding: '0.65rem 0.8rem',
+                                            borderRadius: 12,
+                                            background: 'rgba(128,128,128,0.1)',
+                                        }}
+                                    >
+                                        <div
+                                            style={{
+                                                fontSize: '0.75rem',
+                                                fontWeight: 800,
+                                                color: accentColor,
+                                                marginBottom: '0.35rem',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: 5,
+                                            }}
+                                        >
+                                            <Trophy size={14} /> Live Party Leaderboard
+                                        </div>
+                                        {activeGame.leaderboard.slice(0, 5).map((p, idx) => (
+                                            <div
+                                                key={p.playerKey}
+                                                style={{
+                                                    display: 'flex',
+                                                    justifyContent: 'space-between',
+                                                    fontSize: '0.82rem',
+                                                    padding: '2px 0',
+                                                    color: primaryText,
+                                                    fontWeight: idx === 0 ? 800 : 600,
+                                                }}
+                                            >
+                                                <span>
+                                                    {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
+                                                    {p.displayName}
+                                                </span>
+                                                <span>{p.score} pts</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </>
+                        );
+                    })()}
+
+                    {/* ---------------- 3. LUCKY WHEEL / DARE SPINNER ---------------- */}
+                    {activeGame.gameType === 'wheel' && (
+                        <div style={{ textAlign: 'center' }}>
+                            {renderWheelSvg(activeGame.state?.segments || [])}
+
+                            {activeGame.state?.lastSpin && (
+                                <div
+                                    style={{
+                                        margin: '0.75rem auto 0',
+                                        padding: '0.7rem 0.95rem',
+                                        borderRadius: 14,
+                                        background: 'rgba(250, 204, 21, 0.16)',
+                                        border: '1px solid rgba(250, 204, 21, 0.45)',
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            fontSize: '0.72rem',
+                                            fontWeight: 800,
+                                            textTransform: 'uppercase',
+                                            color: '#facc15',
+                                        }}
+                                    >
+                                        🎉 Wheel Landed On
+                                    </div>
+                                    <div
+                                        style={{
+                                            fontSize: '1.1rem',
+                                            fontWeight: 900,
+                                            color: primaryText,
+                                            marginTop: 2,
+                                        }}
+                                    >
+                                        {activeGame.state.lastSpin.winnerLabel}
+                                    </div>
+                                </div>
+                            )}
+
+                            {isHost && (
+                                <button
+                                    type="button"
+                                    disabled={busyAction}
+                                    onClick={() => handleHostAction('spin_wheel')}
+                                    style={{
+                                        marginTop: '0.85rem',
+                                        width: '100%',
+                                        minHeight: 48,
+                                        borderRadius: 13,
+                                        border: 'none',
+                                        background: 'linear-gradient(135deg, #ec4899, #8b5cf6)',
+                                        color: '#ffffff',
+                                        fontWeight: 900,
+                                        fontSize: '0.96rem',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 8,
+                                    }}
+                                >
+                                    <RotateCw size={17} /> Spin the Wheel!
+                                </button>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Host End Round Control */}
+                    {isHost && (
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                            <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => handleHostAction('finish')}
+                                style={{
+                                    minHeight: 36,
+                                    padding: '0.35rem 0.75rem',
+                                    borderRadius: 9,
+                                    border: '1px solid rgba(239, 68, 68, 0.38)',
+                                    background: 'rgba(239, 68, 68, 0.12)',
+                                    color: '#fca5a5',
+                                    fontSize: '0.76rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                End Current Game
+                            </button>
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* Finished Game Podium Summary for Guests */}
+            {!isHost && activeGame && activeGame.status === 'finished' && (
+                <div
+                    style={{
+                        padding: '0.95rem',
+                        borderRadius: 16,
+                        border: `1px solid ${borderColor}`,
+                        background: 'rgba(128,128,128,0.1)',
+                        textAlign: 'center',
+                    }}
+                >
+                    <div style={{ fontWeight: 800, color: primaryText, marginBottom: '0.35rem' }}>
+                        🏁 {activeGame.title} — Round Complete!
+                    </div>
+                    {activeGame.leaderboard?.length > 0 && (
+                        <div style={{ fontSize: '0.84rem', color: secondaryText }}>
+                            Top Winners:{' '}
+                            {activeGame.leaderboard
+                                .slice(0, 3)
+                                .map((p, i) => `${['🥇', '🥈', '🥉'][i]} ${p.displayName}`)
+                                .join('  •  ')}
+                        </div>
+                    )}
+                </div>
+            )}
+
+            {/* ================================================================ */}
+            {/* HOST GAME LAUNCHER TABS ($0 TAMBOLA, TRIVIA PACKS & LUCKY WHEEL) */}
+            {/* ================================================================ */}
+            {isHost && (
+                <div>
+                    <div
+                        role="tablist"
+                        aria-label="Choose a party game to host"
+                        className="party-games-tablist"
+                    >
+                        {[
+                            { id: 'tambola', label: '🎟️ Tambola ($0)' },
+                            { id: 'trivia', label: '🧠 Trivia Quiz' },
+                            { id: 'wheel', label: '🎡 Lucky Wheel ($0)' },
+                        ].map((t) => (
+                            <button
+                                key={t.id}
+                                id={`${uid}-tab-${t.id}`}
+                                type="button"
+                                role="tab"
+                                aria-selected={launcherTab === t.id}
+                                className="party-games-tab"
+                                onClick={() => setLauncherTab(t.id)}
+                            >
+                                {t.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* Panel 1: Tambola Setup */}
+                    <div
+                        role="tabpanel"
+                        aria-labelledby={`${uid}-tab-tambola`}
+                        hidden={launcherTab !== 'tambola'}
+                    >
+                        <div className="party-games-panel-inner">
+                            <div style={{ fontSize: '0.83rem', color: '#cbd5e1', lineHeight: 1.45 }}>
+                                Every guest gets an authentic <strong>3×9 Indian Tambola ticket</strong> on their phone. Prizes are auto-verified instantly — zero paper, pens, or bogey disputes!
+                            </div>
+                            <div className="tambola-prizes-grid">
+                                {DEFAULT_PRIZES.map((p) => {
+                                    const checked = selectedPrizes.includes(p.key);
+                                    return (
+                                        <label
+                                            key={p.key}
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: 7,
+                                                padding: '0.45rem 0.6rem',
+                                                borderRadius: 10,
+                                                background: 'rgba(255,255,255,0.05)',
+                                                border: '1px solid rgba(255,255,255,0.1)',
+                                                fontSize: '0.78rem',
+                                                color: '#e2e8f0',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={(e) => {
+                                                    if (e.target.checked) {
+                                                        setSelectedPrizes([...selectedPrizes, p.key]);
+                                                    } else if (selectedPrizes.length > 1) {
+                                                        setSelectedPrizes(
+                                                            selectedPrizes.filter((k) => k !== p.key)
+                                                        );
+                                                    }
+                                                }}
+                                            />
+                                            <span>{p.label}</span>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                            <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => handleLaunchGame('tambola')}
+                                style={{
+                                    minHeight: 46,
+                                    borderRadius: 12,
+                                    border: 'none',
+                                    background: 'linear-gradient(135deg, #f59e0b, #d97706)',
+                                    color: '#1c0903',
+                                    fontWeight: 900,
+                                    fontSize: '0.9rem',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                🎟️ Start New Live Tambola Round
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Panel 2: Trivia Setup */}
+                    <div
+                        role="tabpanel"
+                        aria-labelledby={`${uid}-tab-trivia`}
+                        hidden={launcherTab !== 'trivia'}
+                    >
+                        <div className="party-games-panel-inner">
+                            <div>
+                                <label
+                                    htmlFor={`${uid}-pack`}
+                                    style={{
+                                        display: 'block',
+                                        fontSize: '0.78rem',
+                                        fontWeight: 700,
+                                        color: '#cbd5e1',
+                                        marginBottom: 5,
+                                    }}
+                                >
+                                    Pick a Built-In Free Quiz Pack ($0)
+                                </label>
+                                <select
+                                    id={`${uid}-pack`}
+                                    value={selectedPackId}
+                                    onChange={(e) => handleSelectTriviaPack(e.target.value)}
+                                    style={{
+                                        width: '100%',
+                                        minHeight: 42,
+                                        padding: '0.45rem 0.7rem',
+                                        borderRadius: 10,
+                                        border: '1px solid rgba(255,255,255,0.18)',
+                                        background: '#0f172a',
+                                        color: '#f8fafc',
+                                        font: 'inherit',
+                                        fontSize: '0.85rem',
+                                    }}
+                                >
+                                    {catalog.triviaPacks.map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                            {p.name} ({p.questionCount} Qs — Free)
+                                        </option>
+                                    ))}
+                                    <option value="custom">✏️ Custom / AI-Drafted Quiz</option>
+                                </select>
+                            </div>
+
+                            {/* Optional 1-Tap AI Custom Topic Drafter */}
+                            <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                <input
+                                    type="text"
+                                    aria-label="Custom AI trivia topic"
+                                    placeholder="Optional custom topic (e.g. Avy's 10th Soccer Trivia)"
+                                    value={aiTopic}
+                                    onChange={(e) => setAiTopic(e.target.value)}
+                                    style={{
+                                        flex: '1 1 190px',
+                                        minHeight: 40,
+                                        padding: '0.4rem 0.7rem',
+                                        borderRadius: 10,
+                                        border: '1px solid rgba(255,255,255,0.16)',
+                                        background: 'rgba(15,23,42,0.8)',
+                                        color: '#f8fafc',
+                                        fontSize: '0.83rem',
+                                    }}
+                                />
+                                <button
+                                    type="button"
+                                    disabled={aiDrafting}
+                                    onClick={handleAiDraftTrivia}
+                                    style={{
+                                        minHeight: 40,
+                                        padding: '0.4rem 0.8rem',
+                                        borderRadius: 10,
+                                        border: '1px solid rgba(168, 85, 247, 0.45)',
+                                        background: 'rgba(168, 85, 247, 0.2)',
+                                        color: '#e9d5ff',
+                                        fontWeight: 800,
+                                        fontSize: '0.8rem',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 5,
+                                    }}
+                                >
+                                    <Sparkles size={14} />
+                                    {aiDrafting ? 'Drafting…' : 'AI Draft 6 Qs'}
+                                </button>
+                            </div>
+
+                            {/* Quick Question Editor */}
+                            <details>
+                                <summary
+                                    style={{
+                                        fontSize: '0.78rem',
+                                        fontWeight: 700,
+                                        color: '#a5b4fc',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    ✏️ View / Customize Questions ({triviaQuestions.length} ready)
+                                </summary>
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.6rem',
+                                        marginTop: '0.6rem',
+                                        maxHeight: 260,
+                                        overflowY: 'auto',
+                                    }}
+                                >
+                                    {triviaQuestions.map((q, qi) => (
+                                        <div
+                                            key={qi}
+                                            style={{
+                                                padding: '0.55rem',
+                                                borderRadius: 10,
+                                                background: 'rgba(255,255,255,0.04)',
+                                                border: '1px solid rgba(255,255,255,0.1)',
+                                            }}
+                                        >
+                                            <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                                                <input
+                                                    type="text"
+                                                    value={q.question}
+                                                    onChange={(e) => {
+                                                        const next = [...triviaQuestions];
+                                                        next[qi] = { ...next[qi], question: e.target.value };
+                                                        setTriviaQuestions(next);
+                                                    }}
+                                                    style={{
+                                                        flex: 1,
+                                                        padding: '5px 8px',
+                                                        borderRadius: 7,
+                                                        border: '1px solid rgba(255,255,255,0.14)',
+                                                        background: '#0f172a',
+                                                        color: '#f8fafc',
+                                                        fontSize: '0.8rem',
+                                                    }}
+                                                />
+                                                {triviaQuestions.length > 1 && (
+                                                    <button
+                                                        type="button"
+                                                        aria-label="Remove question"
+                                                        onClick={() =>
+                                                            setTriviaQuestions(
+                                                                triviaQuestions.filter((_, idx) => idx !== qi)
+                                                            )
+                                                        }
+                                                        style={{
+                                                            background: 'transparent',
+                                                            border: 'none',
+                                                            color: '#f87171',
+                                                            cursor: 'pointer',
+                                                        }}
+                                                    >
+                                                        <Trash2 size={15} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                            <div
+                                                style={{
+                                                    display: 'grid',
+                                                    gridTemplateColumns: '1fr 1fr',
+                                                    gap: 4,
+                                                }}
+                                            >
+                                                {(q.options || []).map((opt, oi) => (
+                                                    <label
+                                                        key={oi}
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            gap: 4,
+                                                            fontSize: '0.75rem',
+                                                        }}
+                                                    >
+                                                        <input
+                                                            type="radio"
+                                                            name={`correct-${uid}-${qi}`}
+                                                            checked={q.correctIndex === oi}
+                                                            onChange={() => {
+                                                                const next = [...triviaQuestions];
+                                                                next[qi] = { ...next[qi], correctIndex: oi };
+                                                                setTriviaQuestions(next);
+                                                            }}
+                                                        />
+                                                        <input
+                                                            type="text"
+                                                            value={opt}
+                                                            onChange={(e) => {
+                                                                const next = [...triviaQuestions];
+                                                                const nextOpts = [...next[qi].options];
+                                                                nextOpts[oi] = e.target.value;
+                                                                next[qi] = { ...next[qi], options: nextOpts };
+                                                                setTriviaQuestions(next);
+                                                            }}
+                                                            style={{
+                                                                width: '100%',
+                                                                padding: '3px 6px',
+                                                                borderRadius: 6,
+                                                                border: '1px solid rgba(255,255,255,0.12)',
+                                                                background: '#0f172a',
+                                                                color: '#e2e8f0',
+                                                                fontSize: '0.75rem',
+                                                            }}
+                                                        />
+                                                    </label>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ))}
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setTriviaQuestions([
+                                                ...triviaQuestions,
+                                                {
+                                                    question: "What is the birthday star's favorite food?",
+                                                    options: ['Pizza', 'Pasta', 'Tacos', 'Biryani'],
+                                                    correctIndex: 0,
+                                                },
+                                            ])
+                                        }
+                                        style={{
+                                            minHeight: 36,
+                                            borderRadius: 8,
+                                            border: '1px dashed rgba(255,255,255,0.22)',
+                                            background: 'transparent',
+                                            color: '#cbd5e1',
+                                            fontSize: '0.78rem',
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            gap: 5,
+                                        }}
+                                    >
+                                        <Plus size={14} /> Add Personal Question
+                                    </button>
+                                </div>
+                            </details>
+
+                            <button
+                                type="button"
+                                disabled={busyAction || triviaQuestions.length === 0}
+                                onClick={() => handleLaunchGame('trivia')}
+                                style={{
+                                    minHeight: 46,
+                                    borderRadius: 12,
+                                    border: 'none',
+                                    background: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                                    color: '#ffffff',
+                                    fontWeight: 900,
+                                    fontSize: '0.9rem',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                🧠 Launch Live Party Trivia
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Panel 3: Lucky Wheel Setup */}
+                    <div
+                        role="tabpanel"
+                        aria-labelledby={`${uid}-tab-wheel`}
+                        hidden={launcherTab !== 'wheel'}
+                    >
+                        <div className="party-games-panel-inner">
+                            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setWheelMode('guests')}
+                                    style={{
+                                        flex: 1,
+                                        minHeight: 40,
+                                        borderRadius: 10,
+                                        border:
+                                            wheelMode === 'guests'
+                                                ? '1.5px solid #ec4899'
+                                                : '1px solid rgba(255,255,255,0.14)',
+                                        background:
+                                            wheelMode === 'guests'
+                                                ? 'rgba(236, 72, 153, 0.2)'
+                                                : 'rgba(255,255,255,0.04)',
+                                        color: '#f8fafc',
+                                        fontWeight: 700,
+                                        fontSize: '0.8rem',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    <Users size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                                    RSVP Guests Raffle
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setWheelMode('dares')}
+                                    style={{
+                                        flex: 1,
+                                        minHeight: 40,
+                                        borderRadius: 10,
+                                        border:
+                                            wheelMode === 'dares'
+                                                ? '1.5px solid #ec4899'
+                                                : '1px solid rgba(255,255,255,0.14)',
+                                        background:
+                                            wheelMode === 'dares'
+                                                ? 'rgba(236, 72, 153, 0.2)'
+                                                : 'rgba(255,255,255,0.04)',
+                                        color: '#f8fafc',
+                                        fontWeight: 700,
+                                        fontSize: '0.8rem',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    🕺 Fun Party Dares
+                                </button>
+                            </div>
+
+                            <label
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 8,
+                                    fontSize: '0.8rem',
+                                    color: '#cbd5e1',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                <input
+                                    type="checkbox"
+                                    checked={removeWinnerOnSpin}
+                                    onChange={(e) => setRemoveWinnerOnSpin(e.target.checked)}
+                                />
+                                <span>Remove winner before next spin (great for multiple prizes)</span>
+                            </label>
+
+                            <textarea
+                                rows={2}
+                                placeholder="Optional: custom wheel items (one per line — leave blank to auto-use RSVP'd guests or built-in dares)"
+                                value={customWheelText}
+                                onChange={(e) => setCustomWheelText(e.target.value)}
+                                style={{
+                                    width: '100%',
+                                    padding: '0.5rem 0.7rem',
+                                    borderRadius: 10,
+                                    border: '1px solid rgba(255,255,255,0.15)',
+                                    background: '#0f172a',
+                                    color: '#f8fafc',
+                                    fontSize: '0.8rem',
+                                    resize: 'vertical',
+                                }}
+                            />
+
+                            <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => handleLaunchGame('wheel')}
+                                style={{
+                                    minHeight: 46,
+                                    borderRadius: 12,
+                                    border: 'none',
+                                    background: 'linear-gradient(135deg, #ec4899, #8b5cf6)',
+                                    color: '#ffffff',
+                                    fontWeight: 900,
+                                    fontSize: '0.9rem',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                🎡 Open Live Lucky Wheel
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {loading && isHost && games.length === 0 && (
+                <div style={{ fontSize: '0.8rem', color: secondaryText }}>Loading games studio…</div>
+            )}
+        </section>
+    );
+};
+
+export default PartyGamesArena;

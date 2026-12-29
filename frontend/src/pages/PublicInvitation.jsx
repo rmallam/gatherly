@@ -5,6 +5,7 @@ import { useApp } from '../context/AppContext';
 import { FEATURES } from '../config/features';
 import GalleryTab from '../components/tabs/GalleryTab';
 import PartyPhotoAlbum from '../components/PartyPhotoAlbum';
+import PartyGamesArena from '../components/PartyGamesArena';
 import QRGenerator from '../components/QRGenerator';
 import API_URL from '../config/api';
 import {
@@ -1440,6 +1441,24 @@ const PublicInvitation = () => {
                         </div>
                     </div>
                 )}
+
+                {/* 5A. ZERO-LOGIN LIVE PARTY GAMES ARENA (Auto-renders only when Host starts a game or #games is opened) */}
+                <PartyGamesArena
+                    event={event}
+                    mode="guest"
+                    guest={guest}
+                    guestToken={guestToken}
+                    theme={theme}
+                    onRequireRsvp={() => {
+                        if (!selectedChoice) {
+                            setSelectedChoice('going');
+                        }
+                        rsvpSectionRef.current?.scrollIntoView?.({
+                            behavior: 'smooth',
+                            block: 'center',
+                        });
+                    }}
+                />
 
                 {/* 5B. ZERO-LOGIN SHARED PARTY PHOTO ALBUM */}
                 {perks.enablePhotoWall && (

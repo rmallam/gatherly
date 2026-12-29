@@ -96,6 +96,34 @@ export async function initializeDatabase() {
                     );
                     CREATE INDEX IF NOT EXISTS idx_event_party_photos_event
                         ON event_party_photos(event_id, created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS event_party_games (
+                        id UUID PRIMARY KEY,
+                        event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+                        game_type VARCHAR(32) NOT NULL,
+                        title VARCHAR(160) NOT NULL,
+                        status VARCHAR(24) NOT NULL DEFAULT 'lobby',
+                        state JSONB NOT NULL DEFAULT '{}'::jsonb,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_event_party_games_event
+                        ON event_party_games(event_id, created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS event_party_game_players (
+                        id UUID PRIMARY KEY,
+                        game_id UUID NOT NULL REFERENCES event_party_games(id) ON DELETE CASCADE,
+                        event_id UUID NOT NULL,
+                        guest_id UUID NOT NULL,
+                        display_name VARCHAR(80) NOT NULL,
+                        ticket JSONB,
+                        marked JSONB DEFAULT '[]'::jsonb,
+                        score INTEGER DEFAULT 0,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE (game_id, guest_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_event_party_game_players_game
+                        ON event_party_game_players(game_id, score DESC);
                 `);
                 await client.query('SELECT 1 FROM shared_invite_backdrops LIMIT 1');
             } catch (err) {

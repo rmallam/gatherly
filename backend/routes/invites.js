@@ -60,14 +60,14 @@ const MAX_PARTY_PHOTO_PIXELS = 25_000_000; // Guard against decompression-bomb i
  * server's JWT_SECRET so guests cannot impersonate or mutate another guest's
  * RSVP, perks, or party photos even if a UUID were ever observed.
  */
-function signGuestToken(eventId, guestId) {
+export function signGuestToken(eventId, guestId) {
     return crypto
         .createHmac('sha256', process.env.JWT_SECRET)
         .update(`guest:${String(eventId)}:${String(guestId)}`)
         .digest('hex');
 }
 
-function verifyGuestToken(eventId, guestId, candidateToken) {
+export function verifyGuestToken(eventId, guestId, candidateToken) {
     if (
         !eventId ||
         !guestId ||
@@ -86,7 +86,7 @@ function verifyGuestToken(eventId, guestId, candidateToken) {
  * Irreversible opaque key for public attendee chips so real guest UUIDs are
  * never broadcast in public socialProof feeds.
  */
-function publicAttendeeKey(eventId, guestId) {
+export function publicAttendeeKey(eventId, guestId) {
     return crypto
         .createHmac('sha256', process.env.JWT_SECRET)
         .update(`att:${String(eventId)}:${String(guestId)}`)
@@ -134,7 +134,7 @@ function sanitizePublicPhoto(photo, { isHost = false, verifiedGuestId = null } =
     };
 }
 
-async function resolveOptionalHostUser(req) {
+export async function resolveOptionalHostUser(req) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
     const token = authHeader.split(' ')[1];
@@ -151,7 +151,7 @@ async function resolveOptionalHostUser(req) {
     }
 }
 
-function sanitizeText(val, maxLen = 200) {
+export function sanitizeText(val, maxLen = 200) {
     if (val === undefined || val === null) return null;
     const cleaned = String(val)
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
@@ -173,7 +173,7 @@ function getPublicOrigin(req) {
     return `${proto}://${host}`;
 }
 
-function formatPrivacySafeDisplayName(fullName) {
+export function formatPrivacySafeDisplayName(fullName) {
     const parts = String(fullName || 'Guest').trim().split(/\s+/).filter(Boolean);
     if (parts.length === 0) return 'Guest';
     if (parts.length === 1) return parts[0].slice(0, 24);
@@ -189,7 +189,7 @@ function formatInitials(fullName) {
     return `${parts[0][0] || ''}${parts[parts.length - 1][0] || ''}`.toUpperCase();
 }
 
-function canUserManageEvent(eventRow, user) {
+export function canUserManageEvent(eventRow, user) {
     if (!eventRow || !user) return false;
     if (String(eventRow.user_id) === String(user.id)) return true;
     if (user.is_admin) return true;
