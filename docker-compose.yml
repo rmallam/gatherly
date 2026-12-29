@@ -12,9 +12,8 @@ services:
       POSTGRES_DB: gatherlydb_dev
       POSTGRES_USER: gatherly_dev
       POSTGRES_PASSWORD: dev_password_123
-      POSTGRES_HOST_AUTH_METHOD: trust
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/migrations:/docker-entrypoint-initdb.d
@@ -34,7 +33,7 @@ services:
       PGADMIN_DEFAULT_PASSWORD: admin123
       PGADMIN_LISTEN_PORT: 5050
     ports:
-      - "5050:5050"
+      - "127.0.0.1:5050:5050"
     depends_on:
       - postgres
     volumes:

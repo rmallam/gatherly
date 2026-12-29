@@ -7,10 +7,10 @@ appId: com.guestscanner.app
 # Login as admin
 - tapOn:
     text: "your@email.com"
-- inputText: "test-admin@example.com"
+- inputText: "${MAESTRO_ADMIN_EMAIL}"
 - tapOn:
     text: "Enter your password"
-- inputText: "REDACTED_TEST_PASSWORD"
+- inputText: "${MAESTRO_ADMIN_PASSWORD}"
 - tapOn: "Sign In"
 # Handle new Welcome Tour overlay
 - runFlow:

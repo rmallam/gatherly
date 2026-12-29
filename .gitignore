@@ -44,10 +44,14 @@ temp/
 #scripts
 *.sh
 
-# Keystore files (NEVER commit these!)
+# Keystore files & credentials (NEVER commit these!)
 *.keystore
 *.jks
+*.pem
 keystore.properties
 gradle.properties
+*creds*.json
+*service-account*.json
+google-services.json
 revenuecat-creds.json
 test-play-api/service-account.json

@@ -13,12 +13,16 @@ export const requireProTier = (req, res, next) => {
         return res.status(401).json({ error: 'Authentication required' });
     }
 
-    if (req.user.subscription_tier !== 'pro' && req.user.subscription_tier !== 'premium') {
+    const hasProTier =
+        req.user.subscription_tier === 'pro' || req.user.subscription_tier === 'premium';
+    const isActive = req.user.subscription_status === 'active';
+
+    if (!hasProTier || !isActive) {
         return res.status(403).json({
             error: 'Pro subscription required',
             feature: 'AI Budget Assistant',
             upgradeUrl: '/pro',
-            message: 'Upgrade to Pro to access AI-powered budget recommendations'
+            message: 'An active Pro subscription is required to access AI-powered features'
         });
     }
 

@@ -5,15 +5,57 @@ import { sendNotificationToUsers } from '../services/notificationService.js';
 
 const router = express.Router();
 
-// Test endpoint to verify routes are loaded
-router.get('/test', (req, res) => {
-    res.json({ message: 'Event wall routes are loaded!' });
-});
+/**
+ * Verify that userId is either the event organizer or an invited guest on eventId.
+ */
+async function hasEventWallAccess(eventId, userId) {
+    const accessResult = await query(
+        `SELECT e.id
+         FROM events e
+         LEFT JOIN users u ON u.id = $2
+         WHERE e.id = $1
+           AND (
+             e.user_id = $2
+             OR EXISTS (
+               SELECT 1 FROM guests g
+               WHERE g.event_id = e.id
+                 AND (
+                   g.user_id = $2
+                   OR (u.email IS NOT NULL AND g.email IS NOT NULL AND LOWER(g.email) = LOWER(u.email))
+                   OR (u.phone IS NOT NULL AND g.phone IS NOT NULL AND g.phone = u.phone)
+                 )
+             )
+           )
+         LIMIT 1`,
+        [eventId, userId]
+    );
+    return accessResult.rows.length > 0;
+}
+
+/**
+ * Resolve the caller's participant ID strictly from (eventId, req.user.id).
+ */
+async function resolveCallerParticipantId(eventId, userId) {
+    const res = await query(
+        `SELECT ep.id
+         FROM event_participants ep
+         JOIN guests g ON ep.guest_id = g.id
+         WHERE ep.event_id = $1 AND g.user_id = $2
+         LIMIT 1`,
+        [eventId, userId]
+    );
+    return res.rows[0]?.id || null;
+}
 
 // Get event details
 router.get('/:eventId/details', authMiddleware, async (req, res) => {
     try {
         const { eventId } = req.params;
+        const allowed = await hasEventWallAccess(eventId, req.user.id);
+        if (!allowed) {
+            return res.status(403).json({ error: 'Not authorized to view this event wall' });
+        }
+
         const result = await query(
             'SELECT id, title, description, date, location, user_id FROM events WHERE id = $1',
             [eventId]
@@ -32,17 +74,10 @@ router.get('/:eventId/details', authMiddleware, async (req, res) => {
 
 // Join an event wall (become a participant)
 router.post('/:eventId/join', authMiddleware, async (req, res) => {
-    console.log('=== JOIN EVENT WALL REQUEST ==');
-    console.log('Event ID:', req.params.eventId);
-    console.log('User ID:', req.user?.userId);
-    console.log('Body:', req.body);
-
     try {
         const { eventId } = req.params;
         const { profilePhoto, bio, funFact, relationshipToHost } = req.body;
-        const userId = req.user.id;  // FIX: auth middleware sets req.user.id, not req.user.userId
-
-        console.log('Looking for guest with eventId:', eventId, 'userId:', userId);
+        const userId = req.user.id;
 
         // Find guest record for this user at this event
         const guestCheck = await query(
@@ -51,16 +86,11 @@ router.post('/:eventId/join', authMiddleware, async (req, res) => {
             [eventId, userId]
         );
 
-        console.log('Guest check result:', guestCheck.rows.length, 'rows');
-
         let guestId = null;
 
         if (guestCheck.rows.length > 0) {
-            console.log('User is guest, guestId:', guestCheck.rows[0].id);
             guestId = guestCheck.rows[0].id;
         } else {
-            console.log('Not linked by user_id, checking email/phone match...');
-
             // Fetch user details to match against guests
             const userDetails = await query(
                 'SELECT email, phone FROM users WHERE id = $1',
@@ -69,49 +99,41 @@ router.post('/:eventId/join', authMiddleware, async (req, res) => {
 
             if (userDetails.rows.length > 0) {
                 const { email, phone } = userDetails.rows[0];
-
-                // Try to find guest by email or phone
-                let matchQuery = 'SELECT * FROM guests WHERE event_id = $1 AND (email = $2';
-                const matchParams = [eventId, email];
-
-                if (phone) {
-                    matchQuery += ' OR phone = $3';
-                    matchParams.push(phone);
+                const conditions = [];
+                const matchParams = [eventId];
+                if (email) {
+                    matchParams.push(email);
+                    conditions.push(`LOWER(email) = LOWER($${matchParams.length})`);
                 }
-                matchQuery += ')';
+                if (phone) {
+                    matchParams.push(phone);
+                    conditions.push(`phone = $${matchParams.length}`);
+                }
 
-                const guestMatch = await query(matchQuery, matchParams);
-
-                if (guestMatch.rows.length > 0) {
-                    console.log('Found matching guest record by email/phone. Linking user_id...');
-                    guestId = guestMatch.rows[0].id;
-
-                    // Link the user_id to this guest record
-                    await query(
-                        'UPDATE guests SET user_id = $1 WHERE id = $2',
-                        [userId, guestId]
+                if (conditions.length > 0) {
+                    const guestMatch = await query(
+                        `SELECT * FROM guests WHERE event_id = $1 AND (${conditions.join(' OR ')})`,
+                        matchParams
                     );
+
+                    if (guestMatch.rows.length > 0) {
+                        guestId = guestMatch.rows[0].id;
+                        await query(
+                            'UPDATE guests SET user_id = $1 WHERE id = $2 AND user_id IS NULL',
+                            [userId, guestId]
+                        );
+                    }
                 }
             }
 
             if (!guestId) {
-                console.log('Not a guest, checking if organizer...');
-
                 // Check if user is the event organizer
                 const eventCheck = await query(
                     'SELECT * FROM events WHERE id = $1 AND user_id = $2',
                     [eventId, userId]
                 );
 
-                console.log('Event organizer check:', eventCheck.rows.length, 'rows');
                 if (eventCheck.rows.length > 0) {
-                    console.log('User IS the organizer!');
-                } else {
-                    console.log('❌ User is NOT the organizer. Event user_id:', eventCheck.rows[0]?.user_id, 'vs User ID:', userId);
-                }
-
-                if (eventCheck.rows.length > 0) {
-                    // User is organizer - fetch their details and create a guest record for them
                     const userDetails = await query(
                         'SELECT name, email, phone FROM users WHERE id = $1',
                         [userId]
@@ -124,12 +146,12 @@ router.post('/:eventId/join', authMiddleware, async (req, res) => {
                     const user = userDetails.rows[0];
                     const newGuest = await query(
                         `INSERT INTO guests (id, event_id, user_id, name, email, phone) 
-                     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5) RETURNING id`,
+                         VALUES (gen_random_uuid(), $1, $2, $3, $4, $5) RETURNING id`,
                         [eventId, userId, user.name, user.email, user.phone]
                     );
                     guestId = newGuest.rows[0].id;
                 } else {
-                    return res.status(404).json({ error: 'Event not found or access denied' });
+                    return res.status(403).json({ error: 'Event not found or access denied' });
                 }
             }
         }
@@ -153,11 +175,10 @@ router.post('/:eventId/join', authMiddleware, async (req, res) => {
             [eventId, guestId, profilePhoto, bio, funFact, relationshipToHost]
         );
 
-        console.log('✅ Join successful, participant:', result.rows[0]);
         res.json({ participant: result.rows[0] });
     } catch (error) {
         console.error('❌ Error joining event:', error);
-        res.status(500).json({ error: 'Failed to join event', details: error.message });
+        res.status(500).json({ error: 'Failed to join event' });
     }
 });
 
@@ -166,6 +187,11 @@ router.get('/:eventId/participants', authMiddleware, async (req, res) => {
     try {
         const { eventId } = req.params;
         const userId = req.user.id;
+
+        const allowed = await hasEventWallAccess(eventId, userId);
+        if (!allowed) {
+            return res.status(403).json({ error: 'Not authorized to view participants of this event' });
+        }
 
         const result = await query(
             `SELECT 
@@ -188,25 +214,30 @@ router.get('/:eventId/participants', authMiddleware, async (req, res) => {
     }
 });
 
-// Update participant profile
+// Update participant profile (caller must own the participant record in this event)
 router.patch('/:eventId/participants/:participantId', authMiddleware, async (req, res) => {
     try {
-        const { participantId } = req.params;
+        const { eventId, participantId } = req.params;
         const { profilePhoto, bio, funFact, relationshipToHost } = req.body;
+        const userId = req.user.id;
 
         const result = await query(
-            `UPDATE event_participants 
-            SET profile_photo_url = COALESCE($1, profile_photo_url),
-                bio = COALESCE($2, bio),
-                fun_fact = COALESCE($3, fun_fact),
-                relationship_to_host = COALESCE($4, relationship_to_host)
-            WHERE id = $5
-            RETURNING *`,
-            [profilePhoto, bio, funFact, relationshipToHost, participantId]
+            `UPDATE event_participants ep
+             SET profile_photo_url = COALESCE($1, ep.profile_photo_url),
+                 bio = COALESCE($2, ep.bio),
+                 fun_fact = COALESCE($3, ep.fun_fact),
+                 relationship_to_host = COALESCE($4, ep.relationship_to_host)
+             FROM guests g
+             WHERE ep.id = $5
+               AND ep.event_id = $6
+               AND ep.guest_id = g.id
+               AND g.user_id = $7
+             RETURNING ep.*`,
+            [profilePhoto, bio, funFact, relationshipToHost, participantId, eventId, userId]
         );
 
         if (result.rows.length === 0) {
-            return res.status(404).json({ error: 'Participant not found' });
+            return res.status(403).json({ error: 'Participant not found or not authorized' });
         }
 
         res.json({ participant: result.rows[0] });
@@ -220,9 +251,16 @@ router.patch('/:eventId/participants/:participantId', authMiddleware, async (req
 router.get('/:eventId/posts', authMiddleware, async (req, res) => {
     try {
         const { eventId } = req.params;
-        const { limit = 20, offset = 0, type = 'all' } = req.query;
+        const allowed = await hasEventWallAccess(eventId, req.user.id);
+        if (!allowed) {
+            return res.status(403).json({ error: 'Not authorized to view posts for this event' });
+        }
 
-        const params = [eventId];
+        const parsedLimit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+        const parsedOffset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+        const type = req.query.type || 'all';
+
+        const params = [eventId, req.user.id];
 
         let sqlQuery = `
             SELECT 
@@ -248,8 +286,6 @@ router.get('/:eventId/posts', authMiddleware, async (req, res) => {
             WHERE ep.event_id = $1 AND ep.is_approved = true
         `;
 
-        params.push(req.user.id);
-
         if (type !== 'all') {
             sqlQuery += ` AND ep.post_type = $${params.length + 1}`;
             params.push(type);
@@ -261,13 +297,13 @@ router.get('/:eventId/posts', authMiddleware, async (req, res) => {
             LIMIT $${params.length + 1} OFFSET $${params.length + 2}
         `;
 
-        params.push(limit, offset);
+        params.push(parsedLimit, parsedOffset);
 
         const result = await query(sqlQuery, params);
 
         res.json({
             posts: result.rows,
-            hasMore: result.rows.length === parseInt(limit)
+            hasMore: result.rows.length === parsedLimit
         });
     } catch (error) {
         console.error('Error fetching posts:', error);
@@ -275,24 +311,14 @@ router.get('/:eventId/posts', authMiddleware, async (req, res) => {
     }
 });
 
-// Create new post
+// Create new post (resolve participantId strictly from authenticated user)
 router.post('/:eventId/posts', authMiddleware, async (req, res) => {
-    console.log('=== CREATE POST REQUEST ===');
-    console.log('Event ID:', req.params.eventId);
-    console.log('User ID:', req.user?.userId);
-    console.log('Body:', req.body);
-
     try {
         const { eventId } = req.params;
-        const { participantId, type, content, photoUrl } = req.body;
+        const { type, content, photoUrl } = req.body;
 
-        // Verify participant belongs to this event
-        const participantCheck = await query(
-            'SELECT * FROM event_participants WHERE id = $1 AND event_id = $2',
-            [participantId, eventId]
-        );
-
-        if (participantCheck.rows.length === 0) {
+        const callerParticipantId = await resolveCallerParticipantId(eventId, req.user.id);
+        if (!callerParticipantId) {
             return res.status(403).json({ error: 'Not a participant of this event' });
         }
 
@@ -301,16 +327,16 @@ router.post('/:eventId/posts', authMiddleware, async (req, res) => {
             (event_id, participant_id, post_type, content, photo_url)
             VALUES ($1, $2, $3, $4, $5)
             RETURNING *`,
-            [eventId, participantId, type, content, photoUrl]
+            [eventId, callerParticipantId, type, content, photoUrl]
         );
 
         // Fetch the complete post with author info
         const postWithAuthor = await query(
             `SELECT 
                 ep.*,
-            part.profile_photo_url,
-            g.name as author_name,
-            g.user_id as author_user_id
+                part.profile_photo_url,
+                g.name as author_name,
+                g.user_id as author_user_id
             FROM event_posts ep
             JOIN event_participants part ON ep.participant_id = part.id
             JOIN guests g ON part.guest_id = g.id
@@ -322,7 +348,6 @@ router.post('/:eventId/posts', authMiddleware, async (req, res) => {
 
         // Send notifications to event organizer and guests
         try {
-            // Get event details
             const eventResult = await query(
                 'SELECT e.title, e.user_id FROM events e WHERE e.id = $1',
                 [eventId]
@@ -332,7 +357,6 @@ router.post('/:eventId/posts', authMiddleware, async (req, res) => {
                 const event = eventResult.rows[0];
                 const authorUserId = post.author_user_id;
 
-                // Get all user IDs to notify (organizer + guests, excluding author)
                 const recipientsResult = await query(
                     `SELECT DISTINCT user_id 
                      FROM (
@@ -349,7 +373,6 @@ router.post('/:eventId/posts', authMiddleware, async (req, res) => {
                 const recipientIds = recipientsResult.rows.map(r => r.user_id);
 
                 if (recipientIds.length > 0) {
-                    // Create notification text with preview
                     const contentPreview = content && content.length > 50
                         ? content.substring(0, 50) + '...'
                         : (content || 'Posted a photo');
@@ -364,12 +387,9 @@ router.post('/:eventId/posts', authMiddleware, async (req, res) => {
                             eventTitle: event.title
                         }
                     });
-
-                    console.log(`📨 Sent event wall notification to ${recipientIds.length} users`);
                 }
             }
         } catch (notifError) {
-            // Don't fail the request if notification fails
             console.error('Failed to send event wall notification:', notifError);
         }
 
@@ -384,16 +404,15 @@ router.post('/:eventId/posts', authMiddleware, async (req, res) => {
 router.delete('/:eventId/posts/:postId', authMiddleware, async (req, res) => {
     try {
         const { eventId, postId } = req.params;
-        const userId = req.user.id;  // FIX: use req.user.id not req.user.userId
+        const userId = req.user.id;
 
-        // Check if user is event owner or post author
         const authCheck = await query(
             `SELECT ep.* FROM event_posts ep
             JOIN event_participants part ON ep.participant_id = part.id
             JOIN guests g ON part.guest_id = g.id
             JOIN events e ON ep.event_id = e.id
             WHERE ep.id = $1 AND ep.event_id = $2
-            AND(e.user_id = $3 OR g.user_id = $3)`,
+            AND (e.user_id = $3 OR g.user_id = $3)`,
             [postId, eventId, userId]
         );
 
@@ -401,7 +420,7 @@ router.delete('/:eventId/posts/:postId', authMiddleware, async (req, res) => {
             return res.status(403).json({ error: 'Not authorized to delete this post' });
         }
 
-        await query('DELETE FROM event_posts WHERE id = $1', [postId]);
+        await query('DELETE FROM event_posts WHERE id = $1 AND event_id = $2', [postId, eventId]);
 
         res.json({ success: true });
     } catch (error) {
@@ -410,16 +429,27 @@ router.delete('/:eventId/posts/:postId', authMiddleware, async (req, res) => {
     }
 });
 
-// Like a post
+// Like a post (resolve participantId strictly from authenticated user)
 router.post('/:eventId/posts/:postId/like', authMiddleware, async (req, res) => {
     try {
-        const { postId } = req.params;
-        const { participantId } = req.body;
+        const { eventId, postId } = req.params;
 
-        // Check if already liked
+        const callerParticipantId = await resolveCallerParticipantId(eventId, req.user.id);
+        if (!callerParticipantId) {
+            return res.status(403).json({ error: 'Not a participant of this event' });
+        }
+
+        const postCheck = await query(
+            'SELECT id FROM event_posts WHERE id = $1 AND event_id = $2',
+            [postId, eventId]
+        );
+        if (postCheck.rows.length === 0) {
+            return res.status(404).json({ error: 'Post not found in this event' });
+        }
+
         const existing = await query(
             'SELECT * FROM post_likes WHERE post_id = $1 AND participant_id = $2',
-            [postId, participantId]
+            [postId, callerParticipantId]
         );
 
         if (existing.rows.length > 0) {
@@ -428,10 +458,9 @@ router.post('/:eventId/posts/:postId/like', authMiddleware, async (req, res) => 
 
         const result = await query(
             'INSERT INTO post_likes (post_id, participant_id) VALUES ($1, $2) RETURNING *',
-            [postId, participantId]
+            [postId, callerParticipantId]
         );
 
-        // Get updated like count
         const countResult = await query(
             'SELECT COUNT(*) as like_count FROM post_likes WHERE post_id = $1',
             [postId]
@@ -439,7 +468,7 @@ router.post('/:eventId/posts/:postId/like', authMiddleware, async (req, res) => 
 
         res.json({
             like: result.rows[0],
-            likeCount: parseInt(countResult.rows[0].like_count)
+            likeCount: parseInt(countResult.rows[0].like_count, 10)
         });
     } catch (error) {
         console.error('Error liking post:', error);
@@ -453,14 +482,14 @@ router.delete('/:eventId/posts/:postId/like/:participantId', authMiddleware, asy
         const { eventId, postId, participantId } = req.params;
         const userId = req.user.id;
 
-        // Check if user is event owner OR owns this like
         const authCheck = await query(
             `SELECT pl.*, e.user_id as event_owner_id, g.user_id as like_owner_id
              FROM post_likes pl
+             JOIN event_posts p ON pl.post_id = p.id
              JOIN event_participants ep ON pl.participant_id = ep.id
              JOIN guests g ON ep.guest_id = g.id
-             JOIN events e ON e.id = $1
-             WHERE pl.post_id = $2 AND pl.participant_id = $3`,
+             JOIN events e ON e.id = p.event_id
+             WHERE p.event_id = $1 AND pl.post_id = $2 AND pl.participant_id = $3`,
             [eventId, postId, participantId]
         );
 
@@ -481,7 +510,6 @@ router.delete('/:eventId/posts/:postId/like/:participantId', authMiddleware, asy
             [postId, participantId]
         );
 
-        // Get updated like count
         const countResult = await query(
             'SELECT COUNT(*) as like_count FROM post_likes WHERE post_id = $1',
             [postId]
@@ -489,25 +517,12 @@ router.delete('/:eventId/posts/:postId/like/:participantId', authMiddleware, asy
 
         res.json({
             success: true,
-            likeCount: parseInt(countResult.rows[0].like_count)
+            likeCount: parseInt(countResult.rows[0].like_count, 10)
         });
     } catch (error) {
         console.error('Error unliking post:', error);
         res.status(500).json({ error: 'Failed to unlike post' });
     }
-});
-
-// Catch-all debug route
-router.all('*', (req, res) => {
-    console.log('⚠️ UNMATCHED ROUTE:', req.method, req.path);
-    console.log('Full URL:', req.originalUrl);
-    console.log('Params:', req.params);
-    res.status(404).json({
-        error: 'Route not found in event wall router',
-        method: req.method,
-        path: req.path,
-        originalUrl: req.originalUrl
-    });
 });
 
 export default router;

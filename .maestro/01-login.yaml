@@ -34,13 +34,13 @@ appId: com.guestscanner.app
 # Enter email
 - tapOn: 
     text: "your@email.com"
-- inputText: "test-admin@example.com"
+- inputText: "${MAESTRO_TEST_EMAIL}"
 - waitForAnimationToEnd
 
 # Enter password
 - tapOn:
     text: "Enter your password"
-- inputText: "REDACTED_TEST_PASSWORD"
+- inputText: "${MAESTRO_TEST_PASSWORD}"
 - waitForAnimationToEnd
 
 - takeScreenshot: "04-credentials-entered"

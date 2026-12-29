@@ -7,14 +7,16 @@ const { Client } = pg;
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-// Use environment variable or fallback to hardcoded connection string
-const connectionString = process.env.DATABASE_URL ||
-    'postgresql://gatherly:REDACTED_DB_PASSWORD@REDACTED_DB_HOST/gatherlydb';
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) {
+    console.error('❌ DATABASE_URL environment variable is required.');
+    process.exit(1);
+}
 
 const client = new Client({
     connectionString,
     ssl: {
-        rejectUnauthorized: false
+        rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false'
     }
 });
 

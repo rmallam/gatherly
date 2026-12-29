@@ -1,10 +1,15 @@
 import pg from 'pg';
 const { Client } = pg;
 
+if (!process.env.DATABASE_URL) {
+    console.error('❌ DATABASE_URL environment variable is required.');
+    process.exit(1);
+}
+
 const client = new Client({
-    connectionString: 'postgresql://gatherly:REDACTED_DB_PASSWORD@REDACTED_DB_HOST/gatherlydb',
+    connectionString: process.env.DATABASE_URL,
     ssl: {
-        rejectUnauthorized: false
+        rejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false'
     }
 });
 
@@ -14,7 +19,7 @@ async function runMigration() {
         console.log('Connected to database');
 
         // Add data column
-        const result1 = await client.query(`
+        await client.query(`
             ALTER TABLE events 
             ADD COLUMN IF NOT EXISTS data JSONB DEFAULT '{}'::jsonb
         `);

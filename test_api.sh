@@ -8,16 +8,9 @@ BASE_URL="https://gatherly-backend-3vmv.onrender.com/api"
 echo "=== Testing Budget Tracker & Smart Reminders ==="
 echo ""
 
-# Step 1: Login and get token
-echo "1. Logging in..."
-LOGIN_RESPONSE=$(curl -s -X POST "https://gatherly-backend-3vmv.onrender.com/api/auth/login" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "email": "test-admin@example.com",
-    "password": "REDACTED_TEST_PASSWORD"
-  }')
-
-TOKEN=$(echo $LOGIN_RESPONSE | grep -o '"token":"[^"]*' | cut -d'"' -f4)
+# Step 1: Login and get token (set TEST_API_TOKEN via passwordless verify-otp before running)
+echo "1. Checking API token..."
+TOKEN="${TEST_API_TOKEN:-}"
 
 if [ -z "$TOKEN" ]; then
   echo "❌ Login failed. Please check your credentials."
