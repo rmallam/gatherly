@@ -397,7 +397,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         >
             {/* Studio Header */}
             <div className="invite-studio-header">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0, flex: 1 }}>
                     <div
                         style={{
                             width: 34,
@@ -412,14 +412,14 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                     >
                         <Sparkles size={17} color="#fff" />
                     </div>
-                    <div style={{ minWidth: 0 }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
                         <h1
                             id={`${uid}-studio-title`}
-                            style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#f8fafc' }}
+                            style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: '#f8fafc', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
                         >
                             AI Invite Studio
                         </h1>
-                        <p style={{ margin: 0, fontSize: '0.73rem', color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <p style={{ margin: 0, fontSize: '0.72rem', color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             Themed RSVP page + WhatsApp poster
                         </p>
                     </div>
@@ -954,7 +954,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                 </div>
             </div>
 
-            {/* Compact Single-Row Mobile Footer Bar */}
+            {/* Responsive Mobile-Safe Footer Bar */}
             <div className="invite-studio-footer">
                 <button
                     type="button"
@@ -962,15 +962,18 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                     disabled={isSaving}
                     style={{
                         minHeight: 42,
-                        padding: '0.5rem 0.75rem',
+                        padding: '0.5rem 0.7rem',
                         borderRadius: 11,
                         border: '1px solid rgba(255,255,255,0.16)',
                         background: 'rgba(30,41,59,0.85)',
                         color: '#e2e8f0',
                         fontWeight: 600,
-                        fontSize: '0.8rem',
+                        fontSize: '0.82rem',
                         cursor: 'pointer',
-                        whiteSpace: 'nowrap',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        minWidth: 0,
                     }}
                 >
                     {isSaving ? 'Saving...' : 'Save Design'}
@@ -981,19 +984,19 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                     onClick={handleCopyGroupLink}
                     style={{
                         minHeight: 42,
-                        padding: '0.5rem 0.75rem',
+                        padding: '0.5rem 0.7rem',
                         borderRadius: 11,
                         border: '1px solid rgba(99, 102, 241, 0.45)',
                         background: 'rgba(99, 102, 241, 0.18)',
                         color: '#c7d2fe',
                         fontWeight: 700,
-                        fontSize: '0.8rem',
+                        fontSize: '0.82rem',
                         cursor: 'pointer',
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         gap: '0.35rem',
-                        whiteSpace: 'nowrap',
+                        minWidth: 0,
                     }}
                 >
                     {copiedLink ? <CheckCircle2 size={15} color="#34d399" /> : <Copy size={15} />}
@@ -1003,24 +1006,25 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                 <button
                     type="button"
                     onClick={handleShareWhatsAppGroup}
+                    className="invite-studio-whatsapp-btn"
                     style={{
-                        minHeight: 42,
-                        padding: '0.5rem 0.85rem',
+                        minHeight: 44,
+                        padding: '0.55rem 0.95rem',
                         borderRadius: 11,
                         border: 'none',
                         background: '#25D366',
                         color: '#052e16',
                         fontWeight: 800,
-                        fontSize: '0.81rem',
+                        fontSize: '0.86rem',
                         cursor: 'pointer',
                         display: 'inline-flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        gap: '0.35rem',
-                        whiteSpace: 'nowrap',
+                        gap: '0.4rem',
+                        minWidth: 0,
                     }}
                 >
-                    <Share2 size={15} /> Share on WhatsApp
+                    <Share2 size={16} /> Share on WhatsApp
                 </button>
             </div>
         </dialog>
