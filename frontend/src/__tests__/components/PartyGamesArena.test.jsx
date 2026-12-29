@@ -51,11 +51,26 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
                         status: 'live',
                         playerCount: 12,
                         state: {
-                            calledNumbers: [1, 22, 10],
+                            calledNumbers: [1, 7, 14, 22, 45, 10],
                             lastNumber: 10,
                             lastCallout: 'Big Double Digits — Number 10!',
+                            isPaused: true,
+                            activeAnnouncement: {
+                                id: 'ann-1',
+                                type: 'prize_won',
+                                prizeKey: 'early_five',
+                                prizeLabel: '⚡ Early Five',
+                                winnerName: 'Priya S.',
+                                verifiedNumbers: [1, 7, 14, 22, 45],
+                                totalCalledAtWin: 6,
+                            },
                             enabledPrizes: ['early_five', 'top_line', 'full_house'],
-                            prizes: {},
+                            prizes: {
+                                early_five: {
+                                    winnerName: 'Priya S.',
+                                    verifiedNumbers: [1, 7, 14, 22, 45],
+                                },
+                            },
                         },
                         myPlayer: {
                             displayName: 'Vikram R.',
@@ -78,9 +93,11 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
         );
 
         expect(await screen.findByText(/Big Double Digits — Number 10!/i)).toBeInTheDocument();
+        expect(screen.getByText(/Priya S. finished ⚡ Early Five!/i)).toBeInTheDocument();
+        expect(screen.getByText(/Game Paused • Auto-Verified by HostEze/i)).toBeInTheDocument();
+        expect(screen.getByText('✓ 45')).toBeInTheDocument();
         expect(screen.getByText(/Vikram R.'s Ticket/i)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: '22' })).toBeInTheDocument();
-        expect(screen.getByText(/Early Five/i)).toBeInTheDocument();
     });
 
     it('renders Host Games Console tabs ($0 Tambola, Trivia Packs, Lucky Wheel) and launches Tambola', async () => {

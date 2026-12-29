@@ -400,7 +400,7 @@ export function generateTambolaTicket() {
 
 export function verifyTambolaPrizeClaim(ticket, calledNumbers = [], prizeKey) {
     if (!Array.isArray(ticket) || ticket.length !== 3) {
-        return { valid: false, reason: 'Invalid ticket structure' };
+        return { valid: false, reason: 'Invalid ticket structure', verifiedNumbers: [] };
     }
     const calledSet = new Set((calledNumbers || []).map((n) => Number(n)));
     const rowNums = (r) => (ticket[r] || []).filter((n) => Number.isInteger(n));
@@ -408,12 +408,13 @@ export function verifyTambolaPrizeClaim(ticket, calledNumbers = [], prizeKey) {
 
     let targetNums = [];
     if (prizeKey === 'early_five') {
-        const hitCount = allNums.filter((n) => calledSet.has(n)).length;
+        const matched = allNums.filter((n) => calledSet.has(n)).sort((a, b) => a - b);
         return {
-            valid: hitCount >= 5,
-            hitCount,
+            valid: matched.length >= 5,
+            hitCount: matched.length,
             requiredCount: 5,
-            missingCount: Math.max(0, 5 - hitCount),
+            missingCount: Math.max(0, 5 - matched.length),
+            verifiedNumbers: matched,
         };
     } else if (prizeKey === 'top_line') {
         targetNums = rowNums(0);
@@ -430,14 +431,17 @@ export function verifyTambolaPrizeClaim(ticket, calledNumbers = [], prizeKey) {
     } else if (prizeKey === 'full_house') {
         targetNums = allNums;
     } else {
-        return { valid: false, reason: 'Unknown prize category' };
+        return { valid: false, reason: 'Unknown prize category', verifiedNumbers: [] };
     }
 
+    const matched = targetNums.filter((n) => calledSet.has(n)).sort((a, b) => a - b);
     const missing = targetNums.filter((n) => !calledSet.has(n));
     return {
         valid: targetNums.length > 0 && missing.length === 0,
+        hitCount: matched.length,
         requiredCount: targetNums.length,
         missingCount: missing.length,
+        verifiedNumbers: matched,
     };
 }
 
@@ -505,6 +509,9 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
             calledNumbers: Array.isArray(state.calledNumbers) ? state.calledNumbers : [],
             lastNumber,
             lastCallout: lastNumber ? getTambolaCallout(lastNumber) : null,
+            isPaused: Boolean(state.isPaused),
+            pauseReason: state.pauseReason || null,
+            activeAnnouncement: state.activeAnnouncement || null,
             prizes: state.prizes || {},
             enabledPrizes: state.enabledPrizes || TAMBOLA_PRIZE_DEFS.map((p) => p.key),
             lastClaimEvent: state.lastClaimEvent || null,
@@ -854,6 +861,9 @@ router.post('/events/:eventId/games', authMiddleware, async (req, res) => {
                 : TAMBOLA_PRIZE_DEFS.map((p) => p.key);
             initialState = {
                 calledNumbers: [],
+                isPaused: false,
+                pauseReason: null,
+                activeAnnouncement: null,
                 enabledPrizes: enabledPrizes.length > 0 ? enabledPrizes : TAMBOLA_PRIZE_DEFS.map((p) => p.key),
                 prizes: {},
                 lastClaimEvent: null,
@@ -990,9 +1000,23 @@ router.post('/events/:eventId/games/:gameId/action', authMiddleware, async (req,
             ]);
             await broadcastGamesSnapshot(eventId);
             return res.json({ success: true, deletedId: gameId });
+        } else if (action === 'pause_game') {
+            state.isPaused = true;
+            state.pauseReason =
+                sanitizeText(req.body?.reason, 120) || 'Game paused by Host for discussion';
+        } else if (action === 'resume_game') {
+            state.isPaused = false;
+            state.pauseReason = null;
+            state.activeAnnouncement = null;
         } else if (game.game_type === 'tambola' && action === 'draw_number') {
             if (nextStatus === 'finished') {
                 return res.status(400).json({ error: 'This Tambola round has already finished.' });
+            }
+            if (state.isPaused) {
+                return res.status(400).json({
+                    error: 'Game is currently paused! Tap Resume Calling when ready.',
+                    code: 'GAME_PAUSED',
+                });
             }
             nextStatus = 'live';
             const called = Array.isArray(state.calledNumbers) ? [...state.calledNumbers] : [];
@@ -1302,10 +1326,11 @@ router.post(
                     success: false,
                     valid: false,
                     bogey: true,
+                    hitCount: verification.hitCount,
+                    requiredCount: verification.requiredCount,
                     missingCount: verification.missingCount,
-                    message: `Oops — Bogey! ${verification.missingCount} required number${
-                        verification.missingCount === 1 ? ' has' : 's have'
-                    } not been called yet.`,
+                    verifiedNumbers: verification.verifiedNumbers,
+                    message: `Oops — Bogey! Server checked your ticket against called numbers: ${verification.hitCount}/${verification.requiredCount} matched (${verification.missingCount} not called yet).`,
                 });
             }
 
@@ -1314,11 +1339,18 @@ router.post(
                 prizeLabel: prizeDef.label,
                 winnerName: player.display_name,
                 playerKey: publicAttendeeKey(eventId, guest.id),
+                verifiedNumbers: verification.verifiedNumbers,
+                totalCalledAtWin: (state.calledNumbers || []).length,
                 claimedAt: new Date().toISOString(),
             };
             prizes[prizeKey] = winnerRecord;
             state.prizes = prizes;
             state.lastClaimEvent = winnerRecord;
+            state.activeAnnouncement = {
+                id: uuidv4().slice(0, 8),
+                type: 'prize_won',
+                ...winnerRecord,
+            };
 
             const bonusPoints = prizeKey === 'full_house' ? 500 : 200;
             await query(
@@ -1330,6 +1362,12 @@ router.post(
             const enabled = state.enabledPrizes || TAMBOLA_PRIZE_DEFS.map((p) => p.key);
             if (enabled.every((k) => Boolean(prizes[k]))) {
                 nextStatus = 'finished';
+                state.isPaused = false;
+                state.pauseReason = null;
+            } else {
+                // Auto-pause the live game so the host and room can celebrate & verify on screen!
+                state.isPaused = true;
+                state.pauseReason = `${player.display_name} claimed ${prizeDef.label}!`;
             }
 
             const updatedGameRes = await query(

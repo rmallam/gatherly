@@ -8,12 +8,14 @@ import {
     Copy,
     Trophy,
     Play,
+    Pause,
     Square,
     RotateCw,
     Plus,
     Trash2,
     Users,
     CheckCircle2,
+    ShieldCheck,
 } from 'lucide-react';
 import API_URL from '../config/api';
 import { getGroupInviteUrl } from '../utils/inviteThemes';
@@ -237,11 +239,15 @@ const PartyGamesArena = ({
                 const hadPrevClaim = lastClaimKeyRef.current !== null;
                 lastClaimKeyRef.current = claimEv.claimedAt;
                 if (hadPrevClaim) {
+                    setAutoCall(false);
                     fireGameConfetti();
-                    setBannerMsg(`🏆 ${claimEv.winnerName} won ${claimEv.prizeLabel}!`);
+                    setBannerMsg(`🏆 ${claimEv.winnerName} won ${claimEv.prizeLabel} — Game Paused!`);
                     if (isHost && voiceEnabled) {
+                        const numsSpoken = Array.isArray(claimEv.verifiedNumbers)
+                            ? `Verified numbers: ${claimEv.verifiedNumbers.join(', ')}.`
+                            : '';
                         speakAnnouncement(
-                            `Winner! ${claimEv.winnerName} has claimed ${claimEv.prizeLabel.replace(/[^\w\s]/g, '')}!`,
+                            `Hold the game! ${claimEv.winnerName} has claimed ${claimEv.prizeLabel.replace(/[^\w\s]/g, '')}! ${numsSpoken} Game paused!`,
                             true
                         );
                     }
@@ -271,14 +277,15 @@ const PartyGamesArena = ({
         }
     }, [activeGame?.id, activeGame?.updatedAt, activeGame?.state?.lastNumber, activeGame?.state?.lastSpin?.spinId]);
 
-    // Optional hands-free 8s Tambola Auto-Caller for Host
+    // Optional hands-free 8s Tambola Auto-Caller for Host (automatically halts while game is paused!)
     useEffect(() => {
         if (
             !isHost ||
             !autoCall ||
             !activeGame ||
             activeGame.gameType !== 'tambola' ||
-            activeGame.status !== 'live'
+            activeGame.status !== 'live' ||
+            activeGame.state?.isPaused
         ) {
             return;
         }
@@ -286,7 +293,7 @@ const PartyGamesArena = ({
             handleHostAction('draw_number');
         }, 8000);
         return () => clearInterval(timer);
-    }, [isHost, autoCall, activeGame?.id, activeGame?.status]);
+    }, [isHost, autoCall, activeGame?.id, activeGame?.status, activeGame?.state?.isPaused]);
 
     // Keep pre-party public invitations completely clean when no game has been started yet
     const hasLiveOrLobbyGame = Boolean(
@@ -761,6 +768,168 @@ const PartyGamesArena = ({
                     {/* ---------------- 1. TAMBOLA / HOUSIE ---------------- */}
                     {activeGame.gameType === 'tambola' && (
                         <>
+                            {/* ROOM-WIDE PRIZE VERIFICATION & PAUSE SPOTLIGHT BANNER (Shown on EVERY screen!) */}
+                            {(activeGame.state?.activeAnnouncement || activeGame.state?.isPaused) && (() => {
+                                const ann = activeGame.state?.activeAnnouncement;
+                                return (
+                                    <div
+                                        role="alert"
+                                        style={{
+                                            padding: '0.95rem 1rem',
+                                            borderRadius: 16,
+                                            background: ann
+                                                ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.22), rgba(245, 158, 11, 0.18))'
+                                                : 'rgba(245, 158, 11, 0.16)',
+                                            border: ann
+                                                ? '2px solid #10b981'
+                                                : '1.5px solid rgba(245, 158, 11, 0.55)',
+                                            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.24)',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.6rem',
+                                        }}
+                                    >
+                                        <div
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                flexWrap: 'wrap',
+                                                gap: 6,
+                                            }}
+                                        >
+                                            <span
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: 5,
+                                                    padding: '3px 9px',
+                                                    borderRadius: 999,
+                                                    background: 'rgba(15, 23, 42, 0.72)',
+                                                    color: ann ? '#34d399' : '#fde68a',
+                                                    fontSize: '0.7rem',
+                                                    fontWeight: 900,
+                                                    letterSpacing: '0.06em',
+                                                    textTransform: 'uppercase',
+                                                }}
+                                            >
+                                                <ShieldCheck size={13} />
+                                                {activeGame.state?.isPaused
+                                                    ? '⏸️ Game Paused • Auto-Verified by HostEze'
+                                                    : '✅ Final Prize Verified'}
+                                            </span>
+                                        </div>
+
+                                        {ann ? (
+                                            <>
+                                                <div
+                                                    style={{
+                                                        fontSize: '1.08rem',
+                                                        fontWeight: 900,
+                                                        color: primaryText,
+                                                        lineHeight: 1.3,
+                                                    }}
+                                                >
+                                                    🏆 {ann.winnerName} finished {ann.prizeLabel}!
+                                                </div>
+
+                                                {Array.isArray(ann.verifiedNumbers) &&
+                                                    ann.verifiedNumbers.length > 0 && (
+                                                        <div>
+                                                            <div
+                                                                style={{
+                                                                    fontSize: '0.76rem',
+                                                                    fontWeight: 700,
+                                                                    color: secondaryText,
+                                                                    marginBottom: 6,
+                                                                }}
+                                                            >
+                                                                Ticket automatically checked against{' '}
+                                                                {ann.totalCalledAtWin ||
+                                                                    activeGame.state?.calledNumbers?.length ||
+                                                                    0}{' '}
+                                                                called numbers:
+                                                            </div>
+                                                            <div
+                                                                style={{
+                                                                    display: 'flex',
+                                                                    flexWrap: 'wrap',
+                                                                    gap: 6,
+                                                                }}
+                                                            >
+                                                                {ann.verifiedNumbers.map((num) => (
+                                                                    <span
+                                                                        key={num}
+                                                                        style={{
+                                                                            display: 'inline-flex',
+                                                                            alignItems: 'center',
+                                                                            gap: 4,
+                                                                            padding: '4px 9px',
+                                                                            borderRadius: 9,
+                                                                            background: '#10b981',
+                                                                            color: '#052e16',
+                                                                            fontWeight: 900,
+                                                                            fontSize: '0.82rem',
+                                                                        }}
+                                                                    >
+                                                                        ✓ {num}
+                                                                    </span>
+                                                                ))}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                            </>
+                                        ) : (
+                                            <div
+                                                style={{
+                                                    fontSize: '0.95rem',
+                                                    fontWeight: 800,
+                                                    color: primaryText,
+                                                }}
+                                            >
+                                                ⏸️ {activeGame.state?.pauseReason || 'Game paused by Host'}
+                                            </div>
+                                        )}
+
+                                        {isHost && activeGame.state?.isPaused ? (
+                                            <button
+                                                type="button"
+                                                disabled={busyAction}
+                                                onClick={() => handleHostAction('resume_game')}
+                                                style={{
+                                                    minHeight: 44,
+                                                    borderRadius: 11,
+                                                    border: 'none',
+                                                    background: 'linear-gradient(135deg, #10b981, #059669)',
+                                                    color: '#ffffff',
+                                                    fontWeight: 900,
+                                                    fontSize: '0.88rem',
+                                                    cursor: 'pointer',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: 7,
+                                                }}
+                                            >
+                                                <Play size={15} /> Celebrate Done — Resume Calling Numbers
+                                            </button>
+                                        ) : (
+                                            activeGame.state?.isPaused && (
+                                                <div
+                                                    style={{
+                                                        fontSize: '0.79rem',
+                                                        fontWeight: 700,
+                                                        color: secondaryText,
+                                                    }}
+                                                >
+                                                    🎉 Calling is paused while the room celebrates — host will resume shortly!
+                                                </div>
+                                            )
+                                        )}
+                                    </div>
+                                );
+                            })()}
+
                             {/* Live Called Number Banner */}
                             <div
                                 style={{
@@ -842,22 +1011,73 @@ const PartyGamesArena = ({
                                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
                                         <button
                                             type="button"
-                                            disabled={busyAction || (activeGame.state?.calledNumbers?.length || 0) >= 90}
+                                            disabled={
+                                                busyAction ||
+                                                Boolean(activeGame.state?.isPaused) ||
+                                                (activeGame.state?.calledNumbers?.length || 0) >= 90
+                                            }
                                             onClick={() => handleHostAction('draw_number')}
                                             style={{
-                                                flex: '2 1 190px',
+                                                flex: '2 1 180px',
                                                 minHeight: 48,
                                                 borderRadius: 13,
                                                 border: 'none',
-                                                background: 'linear-gradient(135deg, #f59e0b, #ea580c)',
+                                                background: activeGame.state?.isPaused
+                                                    ? 'rgba(148, 163, 184, 0.25)'
+                                                    : 'linear-gradient(135deg, #f59e0b, #ea580c)',
                                                 color: '#ffffff',
                                                 fontWeight: 900,
-                                                fontSize: '0.96rem',
-                                                cursor: 'pointer',
+                                                fontSize: '0.95rem',
+                                                cursor: activeGame.state?.isPaused ? 'not-allowed' : 'pointer',
+                                                opacity: activeGame.state?.isPaused ? 0.65 : 1,
                                             }}
                                         >
-                                            🎱 Call Next Number
+                                            {activeGame.state?.isPaused
+                                                ? '⏸️ Calling Paused'
+                                                : '🎱 Call Next Number'}
                                         </button>
+
+                                        <button
+                                            type="button"
+                                            disabled={busyAction}
+                                            onClick={() => {
+                                                setAutoCall(false);
+                                                handleHostAction(
+                                                    activeGame.state?.isPaused
+                                                        ? 'resume_game'
+                                                        : 'pause_game'
+                                                );
+                                            }}
+                                            style={{
+                                                minHeight: 48,
+                                                padding: '0 0.85rem',
+                                                borderRadius: 13,
+                                                border: activeGame.state?.isPaused
+                                                    ? '1.5px solid #10b981'
+                                                    : '1px solid rgba(245, 158, 11, 0.45)',
+                                                background: activeGame.state?.isPaused
+                                                    ? 'rgba(16, 185, 129, 0.24)'
+                                                    : 'rgba(245, 158, 11, 0.16)',
+                                                color: activeGame.state?.isPaused ? '#6ee7b7' : '#fde68a',
+                                                fontWeight: 800,
+                                                fontSize: '0.8rem',
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 6,
+                                            }}
+                                        >
+                                            {activeGame.state?.isPaused ? (
+                                                <>
+                                                    <Play size={15} /> Resume
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Pause size={15} /> Pause
+                                                </>
+                                            )}
+                                        </button>
+
                                         <button
                                             type="button"
                                             onClick={() => setVoiceEnabled((v) => !v)}
@@ -941,6 +1161,17 @@ const PartyGamesArena = ({
                                                     >
                                                         {won ? `🏆 ${won.winnerName}` : 'Up for grabs'}
                                                     </div>
+                                                    {won?.verifiedNumbers?.length > 0 && (
+                                                        <div
+                                                            style={{
+                                                                color: '#a7f3d0',
+                                                                fontSize: '0.68rem',
+                                                                marginTop: 2,
+                                                            }}
+                                                        >
+                                                            ✓ {won.verifiedNumbers.join(', ')}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             );
                                         })}
@@ -1105,6 +1336,17 @@ const PartyGamesArena = ({
                                                         >
                                                             {won ? `🏆 ${won.winnerName}` : 'Tap to Claim'}
                                                         </div>
+                                                        {won?.verifiedNumbers?.length > 0 && (
+                                                            <div
+                                                                style={{
+                                                                    fontSize: '0.66rem',
+                                                                    opacity: 0.85,
+                                                                    marginTop: 2,
+                                                                }}
+                                                            >
+                                                                ✓ {won.verifiedNumbers.join(', ')}
+                                                            </div>
+                                                        )}
                                                     </button>
                                                 );
                                             })}

@@ -206,6 +206,37 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
         expect(winClaim.status).toBe(200);
         expect(winClaim.body.valid).toBe(true);
         expect(winClaim.body.winner.winnerName).toBe('Karan M.');
+        expect(winClaim.body.winner.verifiedNumbers).toEqual(
+            [...topRowTargets].sort((a, b) => a - b)
+        );
+        // Game auto-pauses and broadcasts activeAnnouncement with verifiedNumbers to all screens!
+        expect(winClaim.body.game.state.isPaused).toBe(true);
+        expect(winClaim.body.game.state.activeAnnouncement.winnerName).toBe('Karan M.');
+        expect(winClaim.body.game.state.activeAnnouncement.verifiedNumbers).toHaveLength(5);
+
+        // While paused for prize discussion, drawing a new number is blocked until Host resumes!
+        const drawWhilePaused = await request(app)
+            .post(`/api/events/${eventId}/games/${gameId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'draw_number' });
+        expect(drawWhilePaused.status).toBe(400);
+        expect(drawWhilePaused.body.code).toBe('GAME_PAUSED');
+
+        // Host clicks Resume Calling -> clears pause & activeAnnouncement, allowing draws + manual pause
+        const resumeRes = await request(app)
+            .post(`/api/events/${eventId}/games/${gameId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'resume_game' });
+        expect(resumeRes.status).toBe(200);
+        expect(resumeRes.body.game.state.isPaused).toBe(false);
+        expect(resumeRes.body.game.state.activeAnnouncement).toBeNull();
+
+        const manualPause = await request(app)
+            .post(`/api/events/${eventId}/games/${gameId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'pause_game' });
+        expect(manualPause.status).toBe(200);
+        expect(manualPause.body.game.state.isPaused).toBe(true);
 
         // Duplicate claim on already-won prize returns 409
         const dupClaim = await request(app)
