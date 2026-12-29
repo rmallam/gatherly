@@ -14,6 +14,7 @@ const PartyPhotoAlbum = ({
     event,
     mode = 'guest',
     guest = null,
+    guestToken = null,
     initialPhotos = null,
     theme = null,
     onRequireRsvp = null,
@@ -41,7 +42,21 @@ const PartyPhotoAlbum = ({
     const loadPhotos = async () => {
         if (!event?.id) return;
         try {
-            const res = await fetch(`${API_URL}/public/events/${encodeURIComponent(event.id)}/photos`);
+            const headers = {};
+            const hostJwt = isHost ? localStorage.getItem('token') : null;
+            if (hostJwt) {
+                headers.Authorization = `Bearer ${hostJwt}`;
+            } else if (guestToken) {
+                headers['x-guest-token'] = guestToken;
+            }
+            const qs =
+                !isHost && guest?.id && guestToken
+                    ? `?guestId=${encodeURIComponent(guest.id)}`
+                    : '';
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/photos${qs}`,
+                { headers }
+            );
             if (res.ok) {
                 const data = await res.json();
                 setPhotos(Array.isArray(data.photos) ? data.photos : []);
@@ -60,7 +75,7 @@ const PartyPhotoAlbum = ({
         } else {
             loadPhotos();
         }
-    }, [event?.id]);
+    }, [event?.id, guest?.id]);
 
     useEffect(() => {
         const dialog = lightboxRef.current;
@@ -134,6 +149,8 @@ const PartyPhotoAlbum = ({
                 const headers = { 'Content-Type': 'application/json' };
                 if (token) {
                     headers.Authorization = `Bearer ${token}`;
+                } else if (guestToken) {
+                    headers['x-guest-token'] = guestToken;
                 }
 
                 const res = await fetch(
@@ -145,6 +162,7 @@ const PartyPhotoAlbum = ({
                             image: compressedDataUrl,
                             caption: trimmedCaption || null,
                             guestId: guest?.id || null,
+                            guestToken: !isHost ? guestToken || null : undefined,
                         }),
                     }
                 );
@@ -176,7 +194,7 @@ const PartyPhotoAlbum = ({
     const canDeletePhoto = (photo) => {
         if (!photo) return false;
         if (isHost) return true;
-        return Boolean(guest?.id && photo.guest_id && String(guest.id) === String(photo.guest_id));
+        return Boolean(photo.can_delete);
     };
 
     const handleDeletePhoto = async (photo) => {
@@ -188,6 +206,8 @@ const PartyPhotoAlbum = ({
             const headers = {};
             if (token) {
                 headers.Authorization = `Bearer ${token}`;
+            } else if (guestToken) {
+                headers['x-guest-token'] = guestToken;
             }
             const qs = !isHost && guest?.id ? `?guestId=${encodeURIComponent(guest.id)}` : '';
             const res = await fetch(

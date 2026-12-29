@@ -76,10 +76,10 @@ describe('PublicInvitation Interactive Open-Link Guest Flow', () => {
     it('renders themed poster details, utility pills, social proof, and allows open-link Self-RSVP without ?guest param', async () => {
         mockSubmitPublicRSVP.mockResolvedValue({
             success: true,
+            guestToken: 'a'.repeat(64),
             guest: {
                 id: 'new-guest-99',
                 name: 'Vikram Rao',
-                phone: '+61400111222',
                 rsvp: true,
                 rsvp_status: 'going',
                 expected_party_size: 2,

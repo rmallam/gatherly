@@ -85,6 +85,7 @@ const PublicInvitation = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [guest, setGuest] = useState(null);
+    const [guestToken, setGuestToken] = useState(null);
     const [showGallery, setShowGallery] = useState(false);
 
     // Interactive RSVP form state
@@ -103,6 +104,7 @@ const PublicInvitation = () => {
     const [editingExtras, setEditingExtras] = useState(false);
 
     const storageKey = `hosteze_rsvp_guest_${id}`;
+    const tokenStorageKey = `hosteze_rsvp_token_${id}`;
 
     useEffect(() => {
         loadEvent();
@@ -125,12 +127,25 @@ const PublicInvitation = () => {
     const loadEvent = async () => {
         try {
             let effectiveGuestId = urlGuestId;
-            if (!effectiveGuestId && typeof window !== 'undefined') {
-                effectiveGuestId = window.localStorage?.getItem?.(storageKey) || null;
+            if (typeof window !== 'undefined') {
+                if (!effectiveGuestId) {
+                    effectiveGuestId = window.localStorage?.getItem?.(storageKey) || null;
+                }
+                const cachedToken = window.localStorage?.getItem?.(tokenStorageKey) || null;
+                if (cachedToken) {
+                    setGuestToken(cachedToken);
+                }
             }
 
             const eventData = await fetchPublicEvent(id, effectiveGuestId);
             setEvent(eventData);
+
+            if (eventData.guestToken) {
+                setGuestToken(eventData.guestToken);
+                if (typeof window !== 'undefined') {
+                    window.localStorage?.setItem?.(tokenStorageKey, eventData.guestToken);
+                }
+            }
 
             if (eventData.currentUserGuest) {
                 setGuest(eventData.currentUserGuest);
@@ -157,7 +172,8 @@ const PublicInvitation = () => {
         setFormError('');
         try {
             const payload = {
-                guestId: guest?.id || undefined,
+                guestId: guest?.id && guestToken ? guest.id : undefined,
+                guestToken: guest?.id && guestToken ? guestToken : undefined,
                 name: trimmedName || guest?.name,
                 phone: guestPhone.trim() || guest?.phone || undefined,
                 response: activeChoice,
@@ -169,6 +185,12 @@ const PublicInvitation = () => {
             };
 
             const res = await submitPublicRSVP(id, payload);
+            if (res?.guestToken) {
+                setGuestToken(res.guestToken);
+                if (typeof window !== 'undefined') {
+                    window.localStorage?.setItem?.(tokenStorageKey, res.guestToken);
+                }
+            }
             const savedGuest = res?.guest || {
                 ...(guest || {}),
                 id: guest?.id || Date.now().toString(),
@@ -207,6 +229,12 @@ const PublicInvitation = () => {
             const refreshed = await fetchPublicEvent(id, savedGuest.id).catch(() => null);
             if (refreshed) {
                 setEvent(refreshed);
+                if (refreshed.guestToken) {
+                    setGuestToken(refreshed.guestToken);
+                    if (typeof window !== 'undefined') {
+                        window.localStorage?.setItem?.(tokenStorageKey, refreshed.guestToken);
+                    }
+                }
             }
         } catch (err) {
             setFormError(err.message || 'Could not save RSVP. Please try again.');
@@ -235,10 +263,15 @@ const PublicInvitation = () => {
         setIsSubmitting(true);
         setFormError('');
         try {
+            const headers = { 'Content-Type': 'application/json' };
+            if (guestToken) {
+                headers['x-guest-token'] = guestToken;
+            }
             const res = await fetch(`${API_URL}/public/events/${id}/guests/${guest.id}/extras`, {
                 method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({
+                    guestToken: guestToken || undefined,
                     partySize,
                     dietaryRestrictions: dietary && dietary !== 'None' ? dietary : null,
                     note: guestNote.trim() || null,
@@ -1155,7 +1188,7 @@ const PublicInvitation = () => {
                                 payload={{ e: event.id, g: guest.id }}
                                 name={`${guest.name}${(guest.expected_party_size || 1) > 1 ? ` (+${guest.expected_party_size - 1})` : ''}`}
                                 eventTitle={event.title}
-                                phoneNumber={guest.phone}
+                                phoneNumber={guest.phone || guestPhone || undefined}
                             />
                         </div>
                     </section>
@@ -1400,6 +1433,7 @@ const PublicInvitation = () => {
                             event={event}
                             mode="guest"
                             guest={guest}
+                            guestToken={guestToken}
                             initialPhotos={Array.isArray(event.partyPhotos) ? event.partyPhotos : null}
                             theme={theme}
                             onRequireRsvp={() => {

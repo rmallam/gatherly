@@ -227,8 +227,12 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
         expect(rsvp1.status).toBe(200);
         expect(rsvp1.body.success).toBe(true);
         expect(rsvp1.body.guest.id).toBeDefined();
+        expect(rsvp1.body.guest.email).toBeUndefined();
+        expect(rsvp1.body.guest.phone).toBeUndefined();
+        expect(rsvp1.body.guestToken).toMatch(/^[0-9a-f]{64}$/);
         expect(rsvp1.body.guest.expected_party_size).toBe(3);
         const createdGuestId = rsvp1.body.guest.id;
+        const priyaGuestToken = rsvp1.body.guestToken;
 
         // 2. Re-submitting with formatted local phone deduplicates instead of creating a second row
         const rsvpDup = await request(app)
@@ -243,14 +247,23 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
         expect(rsvpDup.body.guest.id).toBe(createdGuestId);
         expect(rsvpDup.body.guest.expected_party_size).toBe(4);
 
-        // 3. Patching extras (potluck / song) works in 1 tap
+        // 3. Patching extras WITHOUT a valid signed guestToken is blocked with 403
+        const unauthPatch = await request(app)
+            .patch(`/api/public/events/${eventId}/guests/${createdGuestId}/extras`)
+            .send({ bringingItem: 'Hijacked item' });
+        expect(unauthPatch.status).toBe(403);
+
+        // Patching extras WITH valid signed guestToken works in 1 tap
         const patchRes = await request(app)
             .patch(`/api/public/events/${eventId}/guests/${createdGuestId}/extras`)
+            .set('x-guest-token', priyaGuestToken)
             .send({ bringingItem: 'box of Kaju Katli' });
         expect(patchRes.status).toBe(200);
         expect(patchRes.body.guest.bringing_item).toBe('box of Kaju Katli');
+        expect(patchRes.body.guest.email).toBeUndefined();
+        expect(patchRes.body.guest.phone).toBeUndefined();
 
-        // 4. Public event fetch returns live socialProof WITHOUT leaking phone or email
+        // 4. Public event fetch returns live socialProof WITHOUT leaking guest UUIDs, phone, or email
         const pubRes = await request(app).get(`/api/public/events/${eventId}`);
         expect(pubRes.status).toBe(200);
         expect(pubRes.body.socialProof.goingCount).toBe(4);
@@ -258,6 +271,8 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
 
         const attendee = pubRes.body.socialProof.attendees[0];
         expect(attendee.displayName).toBe('Priya S.');
+        expect(attendee.id).not.toBe(createdGuestId);
+        expect(attendee.id).toHaveLength(14);
         expect(attendee.phone).toBeUndefined();
         expect(attendee.email).toBeUndefined();
         expect(pubRes.body.socialProof.playlist).toEqual([
@@ -305,42 +320,99 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
     });
 
     it('supports zero-login Shared Party Photo Drop for confirmed guests, blocks un-RSVPd strangers, and lets host moderate', async () => {
-        const tinyWebp =
-            'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+        const realPhotoBuf = await sharp({
+            create: {
+                width: 8,
+                height: 8,
+                channels: 3,
+                background: { r: 245, g: 158, b: 11 },
+            },
+        })
+            .jpeg({ quality: 90 })
+            .withExif({
+                IFD0: { Make: 'TestPhone', ImageDescription: 'Home GPS Leak Test' },
+            })
+            .toBuffer();
+        const realPhotoDataUrl = `data:image/jpeg;base64,${realPhotoBuf.toString('base64')}`;
 
         // 1. Un-RSVP'd anonymous visitor without guestId is blocked with 403
         const anonUpload = await request(app)
             .post(`/api/public/events/${eventId}/photos`)
-            .send({ image: tinyWebp, caption: 'Crasher photo' });
+            .send({ image: realPhotoDataUrl, caption: 'Crasher photo' });
         expect(anonUpload.status).toBe(403);
         expect(anonUpload.body.code).toBe('RSVP_REQUIRED_FOR_PHOTOS');
 
-        // 2. RSVP'd guest uploads photo with zero account login using their guestId
+        // 2. RSVP'd guest uploads photo with zero account login using their guestId + signed guestToken
         const guestRsvp = await request(app)
             .post(`/api/public/events/${eventId}/rsvp`)
             .send({ name: 'Aarav Patel', response: 'going', partySize: 2 });
         const aaravId = guestRsvp.body.guest.id;
+        const aaravToken = guestRsvp.body.guestToken;
+
+        // Forged/missing guestToken with known guestId is rejected with 403
+        const forgedUpload = await request(app)
+            .post(`/api/public/events/${eventId}/photos`)
+            .send({
+                guestId: aaravId,
+                guestToken: '0'.repeat(64),
+                image: realPhotoDataUrl,
+                caption: 'Impersonated upload',
+            });
+        expect(forgedUpload.status).toBe(403);
+        expect(forgedUpload.body.code).toBe('INVALID_GUEST_TOKEN');
+
+        // Non-image polyglot disguised with data:image/png;base64 prefix is rejected with 400 by sharp
+        const fakePolyglot = `data:image/png;base64,${Buffer.from('<script>alert(1)</script>').toString('base64')}`;
+        const polyglotRes = await request(app)
+            .post(`/api/public/events/${eventId}/photos`)
+            .send({
+                guestId: aaravId,
+                guestToken: aaravToken,
+                image: fakePolyglot,
+                caption: 'XSS attempt',
+            });
+        expect(polyglotRes.status).toBe(400);
 
         const guestPhoto = await request(app)
             .post(`/api/public/events/${eventId}/photos`)
             .send({
                 guestId: aaravId,
-                image: tinyWebp,
+                guestToken: aaravToken,
+                image: realPhotoDataUrl,
                 caption: 'Cake cutting!',
             });
         expect(guestPhoto.status).toBe(201);
         expect(guestPhoto.body.photo.uploader_name).toBe('Aarav P.');
         expect(guestPhoto.body.photo.uploader_role).toBe('guest');
+        expect(guestPhoto.body.photo.guest_id).toBeUndefined();
+        expect(guestPhoto.body.photo.can_delete).toBe(true);
+
+        // Verify EXIF metadata was stripped and re-encoded to clean WebP
+        const storedB64 = guestPhoto.body.photo.image_url.split(',')[1];
+        const storedMeta = await sharp(Buffer.from(storedB64, 'base64')).metadata();
+        expect(storedMeta.format).toBe('webp');
+        expect(storedMeta.exif).toBeUndefined();
         const photoId = guestPhoto.body.photo.id;
 
-        // 3. Another guest CANNOT delete Aarav's photo
+        // Public photo feed NEVER exposes uploader guest_id or can_delete=true to anonymous callers
+        const publicFeed = await request(app).get(`/api/public/events/${eventId}/photos`);
+        expect(publicFeed.status).toBe(200);
+        expect(publicFeed.body.photos[0].guest_id).toBeUndefined();
+        expect(publicFeed.body.photos[0].can_delete).toBe(false);
+
+        // 3. Another guest CANNOT delete Aarav's photo (nor can someone passing Aarav's guestId without Aarav's token)
         const otherGuest = await request(app)
             .post(`/api/public/events/${eventId}/rsvp`)
             .send({ name: 'Meera Nair', response: 'going', partySize: 1 });
-        const badDelete = await request(app).delete(
-            `/api/public/events/${eventId}/photos/${photoId}?guestId=${otherGuest.body.guest.id}`
-        );
+        const badDelete = await request(app)
+            .delete(`/api/public/events/${eventId}/photos/${photoId}?guestId=${otherGuest.body.guest.id}`)
+            .set('x-guest-token', otherGuest.body.guestToken);
         expect(badDelete.status).toBe(403);
+
+        const spoofedIdDelete = await request(app).delete(
+            `/api/public/events/${eventId}/photos/${photoId}?guestId=${aaravId}`
+        );
+        expect(spoofedIdDelete.status).toBe(403);
 
         // 4. Host CAN moderate and delete any photo via JWT
         const hostDelete = await request(app)
@@ -351,5 +423,95 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
         const listAfter = await request(app).get(`/api/public/events/${eventId}/photos`);
         expect(listAfter.status).toBe(200);
         expect(listAfter.body.photos).toHaveLength(0);
+    });
+
+    it('enforces strict public allowlist (zero host/vendor/organizer leaks), blocks RSVP IDOR hijacking, and hides photos when enablePhotoWall is off', async () => {
+        // Seed private host planning fields & co-organizer PII into event.data
+        const curEv = await memPool.query('SELECT data FROM events WHERE id = $1', [eventId]);
+        const evData = curEv.rows[0].data || {};
+        evData.vendors = [{ name: 'Secret Caterer', quote: 4500, phone: '+61499999999' }];
+        evData.tasks = [{ title: 'Buy surprise gift' }];
+        evData.organizers = [{ email: 'secret-coorg@example.com', phone: '+61488888888' }];
+        await memPool.query('UPDATE events SET data = $1 WHERE id = $2', [JSON.stringify(evData), eventId]);
+
+        // Create an invited guest with private email & phone
+        const invitedGuestId = uuidv4();
+        await memPool.query(
+            `INSERT INTO guests (id, event_id, name, email, phone, rsvp, rsvp_status)
+             VALUES ($1, $2, 'confidential Guest', 'private.vip@example.com', '+61477777777', true, 'going')`,
+            [invitedGuestId, eventId]
+        );
+
+        // 1. Anonymous public event fetch must NEVER expose user_id, data, vendors, tasks, or organizers
+        const anonEvent = await request(app).get(`/api/public/events/${eventId}`);
+        expect(anonEvent.status).toBe(200);
+        expect(anonEvent.body.user_id).toBeUndefined();
+        expect(anonEvent.body.data).toBeUndefined();
+        expect(anonEvent.body.vendors).toBeUndefined();
+        expect(anonEvent.body.tasks).toBeUndefined();
+        expect(anonEvent.body.organizers).toBeUndefined();
+        expect(anonEvent.body.aiArtUsed).toBeUndefined();
+
+        // 2. Even on personal invite link ?guest=<uuid>, guest email & phone are stripped, while guestToken is issued
+        const personalEvent = await request(app).get(
+            `/api/public/events/${eventId}?guest=${invitedGuestId}`
+        );
+        expect(personalEvent.status).toBe(200);
+        expect(personalEvent.body.currentUserGuest.id).toBe(invitedGuestId);
+        expect(personalEvent.body.currentUserGuest.email).toBeUndefined();
+        expect(personalEvent.body.currentUserGuest.phone).toBeUndefined();
+        expect(personalEvent.body.guestToken).toMatch(/^[0-9a-f]{64}$/);
+
+        // 3. Attempting to hijack invitedGuestId via POST /rsvp WITHOUT guestToken is rejected with 403
+        const hijackRsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({
+                guestId: invitedGuestId,
+                name: 'Attacker',
+                response: 'declined',
+            });
+        expect(hijackRsvp.status).toBe(403);
+
+        // Legitimate personal-link 1-tap RSVP WITH guestToken succeeds
+        const legitRsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({
+                guestId: invitedGuestId,
+                guestToken: personalEvent.body.guestToken,
+                response: 'going',
+                partySize: 2,
+            });
+        expect(legitRsvp.status).toBe(200);
+        expect(legitRsvp.body.guest.expected_party_size).toBe(2);
+
+        // 4. Upload a host photo, then disable enablePhotoWall -> public photo feed hides photos, host JWT still sees them
+        const tinyBuf = await sharp({
+            create: { width: 4, height: 4, channels: 3, background: { r: 16, g: 185, b: 129 } },
+        })
+            .webp()
+            .toBuffer();
+        const hostUpload = await request(app)
+            .post(`/api/public/events/${eventId}/photos`)
+            .set('Authorization', `Bearer ${freeToken}`)
+            .send({ image: `data:image/webp;base64,${tinyBuf.toString('base64')}`, caption: 'Host shot' });
+        expect(hostUpload.status).toBe(201);
+
+        await request(app)
+            .put(`/api/events/${eventId}/invite-design`)
+            .set('Authorization', `Bearer ${freeToken}`)
+            .send({ inviteDesign: { guestPerks: { enablePhotoWall: false } } });
+
+        const publicPhotosWhenDisabled = await request(app).get(`/api/public/events/${eventId}/photos`);
+        expect(publicPhotosWhenDisabled.status).toBe(200);
+        expect(publicPhotosWhenDisabled.body.photos).toEqual([]);
+
+        const publicEventWhenDisabled = await request(app).get(`/api/public/events/${eventId}`);
+        expect(publicEventWhenDisabled.body.partyPhotos).toEqual([]);
+
+        const hostPhotosWhenDisabled = await request(app)
+            .get(`/api/public/events/${eventId}/photos`)
+            .set('Authorization', `Bearer ${freeToken}`);
+        expect(hostPhotosWhenDisabled.status).toBe(200);
+        expect(hostPhotosWhenDisabled.body.photos).toHaveLength(1);
     });
 });

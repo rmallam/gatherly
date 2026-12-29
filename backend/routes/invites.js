@@ -1,5 +1,7 @@
+import crypto from 'crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
+import sharp from 'sharp';
 import { v2 as cloudinary } from 'cloudinary';
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/connection.js';
@@ -42,8 +44,95 @@ const partyPhotoUploadLimiter = rateLimit({
     message: { error: 'Too many photo uploads in a short period. Please wait a few minutes.' },
 });
 
+const publicEventReadLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 150,
+    skip: () => process.env.NODE_ENV === 'test',
+    message: { error: 'Too many public invitation requests. Please wait a few minutes.' },
+});
+
 const MAX_PARTY_PHOTOS_PER_EVENT = 150;
 const MAX_PARTY_PHOTO_BYTES = 3.5 * 1024 * 1024; // ~3.5MB max after client compression
+const MAX_PARTY_PHOTO_PIXELS = 25_000_000; // Guard against decompression-bomb images
+
+/**
+ * Stateless HMAC-SHA256 capability token binding (eventId, guestId) to the
+ * server's JWT_SECRET so guests cannot impersonate or mutate another guest's
+ * RSVP, perks, or party photos even if a UUID were ever observed.
+ */
+function signGuestToken(eventId, guestId) {
+    return crypto
+        .createHmac('sha256', process.env.JWT_SECRET)
+        .update(`guest:${String(eventId)}:${String(guestId)}`)
+        .digest('hex');
+}
+
+function verifyGuestToken(eventId, guestId, candidateToken) {
+    if (
+        !eventId ||
+        !guestId ||
+        typeof candidateToken !== 'string' ||
+        !/^[0-9a-f]{64}$/i.test(candidateToken)
+    ) {
+        return false;
+    }
+    const expected = Buffer.from(signGuestToken(eventId, guestId), 'hex');
+    const actual = Buffer.from(candidateToken, 'hex');
+    if (expected.length !== actual.length) return false;
+    return crypto.timingSafeEqual(expected, actual);
+}
+
+/**
+ * Irreversible opaque key for public attendee chips so real guest UUIDs are
+ * never broadcast in public socialProof feeds.
+ */
+function publicAttendeeKey(eventId, guestId) {
+    return crypto
+        .createHmac('sha256', process.env.JWT_SECRET)
+        .update(`att:${String(eventId)}:${String(guestId)}`)
+        .digest('hex')
+        .slice(0, 14);
+}
+
+/**
+ * Strip guest PII (email, phone) from all public-facing guest objects.
+ */
+function sanitizePublicGuest(g) {
+    if (!g) return null;
+    return {
+        id: g.id,
+        name: g.name,
+        rsvp: g.rsvp,
+        rsvp_status: g.rsvp_status || null,
+        expected_party_size: g.expected_party_size || 1,
+        dietary_restrictions: g.dietary_restrictions || null,
+        guest_note: g.guest_note || null,
+        song_request: g.song_request || null,
+        bringing_item: g.bringing_item || null,
+        attended: Boolean(g.attended),
+    };
+}
+
+/**
+ * Strip uploader guest_id & cloudinary_public_id from public photo feeds;
+ * compute boolean can_delete server-side only for verified owners or hosts.
+ */
+function sanitizePublicPhoto(photo, { isHost = false, verifiedGuestId = null } = {}) {
+    const isOwner =
+        Boolean(verifiedGuestId) &&
+        Boolean(photo.guest_id) &&
+        String(verifiedGuestId) === String(photo.guest_id);
+    return {
+        id: photo.id,
+        event_id: photo.event_id,
+        uploader_name: photo.uploader_name,
+        uploader_role: photo.uploader_role,
+        image_url: photo.image_url,
+        caption: photo.caption || null,
+        created_at: photo.created_at,
+        can_delete: Boolean(isHost || isOwner),
+    };
+}
 
 async function resolveOptionalHostUser(req) {
     const authHeader = req.headers.authorization;
@@ -618,11 +707,12 @@ router.get('/public/events/:id/poster.png', async (req, res) => {
 // ============================================================================
 // 6. PUBLIC EVENT FETCH WITH PRIVACY-SAFE SOCIAL PROOF & GUEST WIDGET FEED
 // ============================================================================
-router.get('/public/events/:id', async (req, res) => {
+router.get('/public/events/:id', publicEventReadLimiter, async (req, res) => {
     try {
+        const eventId = req.params.id;
         const eventsResult = await query(
             'SELECT e.*, u.name as user_name FROM events e LEFT JOIN users u ON e.user_id = u.id WHERE e.id = $1',
-            [req.params.id]
+            [eventId]
         );
 
         if (eventsResult.rows.length === 0) {
@@ -631,39 +721,50 @@ router.get('/public/events/:id', async (req, res) => {
 
         const rawEvent = eventsResult.rows[0];
         const eventJsonData = rawEvent.data || {};
+        const hostUser = await resolveOptionalHostUser(req);
+        const isHost = Boolean(hostUser && canUserManageEvent(rawEvent, hostUser));
+
+        // Strict public field allowlist — never leak user_id, co-organizer PII,
+        // vendor quotes, private host tasks, budgets, or internal quota counters.
         const event = {
-            ...rawEvent,
-            ...eventJsonData,
             id: rawEvent.id,
             title: rawEvent.title,
             date: rawEvent.date,
-            location: rawEvent.location,
-            description: rawEvent.description,
-            cover_image_url: rawEvent.cover_image_url,
-            user_name: rawEvent.user_name,
-            data: eventJsonData,
+            time: eventJsonData.time || null,
+            location: rawEvent.location || null,
+            description: rawEvent.description || null,
+            country: rawEvent.country || eventJsonData.country || null,
+            cover_image_url: rawEvent.cover_image_url || null,
+            user_name: rawEvent.user_name || null,
+            venue: eventJsonData.venue || null,
+            inviteDesign: eventJsonData.inviteDesign || {},
         };
 
         // Fetch specific invited/returning guest if ?guest=<id> is provided
+        // (Guest UUIDs are never exposed in public feeds; email & phone are always stripped.)
+        let verifiedCallerGuestId = null;
         if (req.query.guest) {
             const guestResult = await query(
-                `SELECT id, name, email, phone, rsvp, rsvp_status, expected_party_size,
+                `SELECT id, name, rsvp, rsvp_status, expected_party_size,
                         dietary_restrictions, guest_note, song_request, bringing_item, attended
                  FROM guests WHERE id = $1 AND event_id = $2`,
-                [req.query.guest, req.params.id]
+                [req.query.guest, eventId]
             );
             if (guestResult.rows.length > 0) {
-                event.currentUserGuest = guestResult.rows[0];
+                const matchedGuest = guestResult.rows[0];
+                event.currentUserGuest = sanitizePublicGuest(matchedGuest);
+                event.guestToken = signGuestToken(eventId, matchedGuest.id);
+                verifiedCallerGuestId = matchedGuest.id;
             }
         }
 
-        // Compute privacy-safe social proof (NEVER expose guest phone numbers or emails!)
+        // Compute privacy-safe social proof (NEVER expose guest UUIDs, phone numbers, or emails!)
         const allGuestsRes = await query(
             `SELECT id, name, rsvp, rsvp_status, expected_party_size, guest_note, song_request, bringing_item, added_at
              FROM guests
              WHERE event_id = $1
              ORDER BY COALESCE(rsvp_updated_at, added_at) DESC`,
-            [req.params.id]
+            [eventId]
         );
 
         let goingCount = 0;
@@ -687,7 +788,7 @@ router.get('/public/events/:id', async (req, res) => {
             const displayName = formatPrivacySafeDisplayName(g.name);
             if ((status === 'going' || status === 'maybe') && attendees.length < 24) {
                 attendees.push({
-                    id: g.id,
+                    id: publicAttendeeKey(eventId, g.id),
                     displayName,
                     initials: formatInitials(g.name),
                     status,
@@ -715,19 +816,28 @@ router.get('/public/events/:id', async (req, res) => {
             potluckList,
         };
 
-        // Include recent shared party photos (gracefully empty if table not yet migrated)
-        try {
-            const photosRes = await query(
-                `SELECT id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at
-                 FROM event_party_photos
-                 WHERE event_id = $1
-                 ORDER BY created_at DESC
-                 LIMIT 120`,
-                [eventId]
-            );
-            event.partyPhotos = photosRes.rows;
-        } catch {
+        const photoWallEnabled = eventJsonData.inviteDesign?.guestPerks?.enablePhotoWall !== false;
+        if (!photoWallEnabled && !isHost) {
             event.partyPhotos = [];
+        } else {
+            try {
+                const photosRes = await query(
+                    `SELECT id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at
+                     FROM event_party_photos
+                     WHERE event_id = $1
+                     ORDER BY created_at DESC
+                     LIMIT 120`,
+                    [eventId]
+                );
+                event.partyPhotos = photosRes.rows.map((row) =>
+                    sanitizePublicPhoto(row, {
+                        isHost,
+                        verifiedGuestId: verifiedCallerGuestId,
+                    })
+                );
+            } catch {
+                event.partyPhotos = [];
+            }
         }
 
         res.json(event);
@@ -745,6 +855,7 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
         const { eventId } = req.params;
         const {
             guestId: bodyGuestId,
+            guestToken: bodyGuestToken,
             name,
             email,
             phone,
@@ -801,8 +912,16 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
 
         let existingGuest = null;
 
-        // 1. Match by explicit guestId if provided and belongs to this event
+        // 1. Match by explicit guestId ONLY when paired with a valid signed guestToken (or Host JWT)
         if (bodyGuestId) {
+            const suppliedToken = bodyGuestToken || req.headers['x-guest-token'];
+            const hostUser = await resolveOptionalHostUser(req);
+            const isHost = Boolean(hostUser && canUserManageEvent(eventRow, hostUser));
+            if (!isHost && !verifyGuestToken(eventId, bodyGuestId, suppliedToken)) {
+                return res.status(403).json({
+                    error: 'Invalid or missing guest authorization token. Please reload your invite link.',
+                });
+            }
             const byId = await query(
                 'SELECT * FROM guests WHERE id = $1 AND event_id = $2',
                 [bodyGuestId, eventId]
@@ -953,7 +1072,8 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
         res.json({
             success: true,
             message: 'RSVP saved!',
-            guest,
+            guest: sanitizePublicGuest(guest),
+            guestToken: signGuestToken(eventId, guest.id),
         });
     } catch (error) {
         console.error('[PUBLIC-RSVP] Error:', error);
@@ -967,7 +1087,23 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
 router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter, async (req, res) => {
     try {
         const { eventId, guestId } = req.params;
-        const { dietaryRestrictions, note, songRequest, bringingItem, partySize } = req.body || {};
+        const { dietaryRestrictions, note, songRequest, bringingItem, partySize, guestToken } =
+            req.body || {};
+
+        const eventRes = await query('SELECT * FROM events WHERE id = $1', [eventId]);
+        if (eventRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Event not found' });
+        }
+
+        const hostUser = await resolveOptionalHostUser(req);
+        const isHost = Boolean(hostUser && canUserManageEvent(eventRes.rows[0], hostUser));
+        const suppliedToken = guestToken || req.headers['x-guest-token'];
+
+        if (!isHost && !verifyGuestToken(eventId, guestId, suppliedToken)) {
+            return res.status(403).json({
+                error: 'Unauthorized guest update. Please reload your personal RSVP pass.',
+            });
+        }
 
         const existingRes = await query(
             'SELECT * FROM guests WHERE id = $1 AND event_id = $2',
@@ -1005,7 +1141,7 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
             [nextDietary, nextNote, nextSong, nextBringing, nextPartySize, guestId, eventId]
         );
 
-        res.json({ success: true, guest: updated.rows[0] });
+        res.json({ success: true, guest: sanitizePublicGuest(updated.rows[0]) });
     } catch (error) {
         console.error('[GUEST-EXTRAS] Error:', error);
         res.status(500).json({ error: 'Failed to update guest preferences' });
@@ -1015,13 +1151,32 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
 // ============================================================================
 // 9. ZERO-LOGIN SHARED PARTY PHOTO ALBUM (CONFIRMED GUESTS + HOST MODERATION)
 // ============================================================================
-router.get('/public/events/:eventId/photos', async (req, res) => {
+router.get('/public/events/:eventId/photos', publicEventReadLimiter, async (req, res) => {
     try {
         const { eventId } = req.params;
-        const evCheck = await query('SELECT id FROM events WHERE id = $1', [eventId]);
+        const evCheck = await query('SELECT * FROM events WHERE id = $1', [eventId]);
         if (evCheck.rows.length === 0) {
             return res.status(404).json({ error: 'Event not found' });
         }
+
+        const eventRow = evCheck.rows[0];
+        const eventData = eventRow.data || {};
+        const photoWallEnabled = eventData.inviteDesign?.guestPerks?.enablePhotoWall !== false;
+
+        const hostUser = await resolveOptionalHostUser(req);
+        const isHost = Boolean(hostUser && canUserManageEvent(eventRow, hostUser));
+
+        if (!photoWallEnabled && !isHost) {
+            return res.json({ photos: [] });
+        }
+
+        const callerGuestId = req.query.guestId || null;
+        const callerGuestToken = req.headers['x-guest-token'] || req.query.guestToken || null;
+        const verifiedGuestId =
+            callerGuestId && verifyGuestToken(eventId, callerGuestId, callerGuestToken)
+                ? callerGuestId
+                : null;
+
         const photosRes = await query(
             `SELECT id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at
              FROM event_party_photos
@@ -1030,7 +1185,11 @@ router.get('/public/events/:eventId/photos', async (req, res) => {
              LIMIT 150`,
             [eventId]
         );
-        res.json({ photos: photosRes.rows });
+        res.json({
+            photos: photosRes.rows.map((row) =>
+                sanitizePublicPhoto(row, { isHost, verifiedGuestId })
+            ),
+        });
     } catch (error) {
         console.error('[PARTY-PHOTOS-GET] Error:', error);
         res.status(500).json({ error: 'Failed to load party photos' });
@@ -1040,14 +1199,16 @@ router.get('/public/events/:eventId/photos', async (req, res) => {
 router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (req, res) => {
     try {
         const { eventId } = req.params;
-        const { image, caption, guestId } = req.body || {};
+        const { image, caption, guestId, guestToken } = req.body || {};
 
-        if (!image || typeof image !== 'string' || !/^data:image\/(webp|jpe?g|png);base64,/.test(image)) {
+        if (!image || typeof image !== 'string' || !/^data:image\/(webp|jpe?g|png);base64,/i.test(image)) {
             return res.status(400).json({ error: 'Please select a valid JPEG, PNG, or WebP photo.' });
         }
 
-        const approxBytes = Math.ceil((image.length * 3) / 4);
-        if (approxBytes > MAX_PARTY_PHOTO_BYTES) {
+        const commaIdx = image.indexOf(',');
+        const rawBase64 = commaIdx >= 0 ? image.slice(commaIdx + 1) : '';
+        const rawBuffer = Buffer.from(rawBase64, 'base64');
+        if (!rawBuffer.length || rawBuffer.length > MAX_PARTY_PHOTO_BYTES) {
             return res.status(413).json({ error: 'Photo is too large. Please try another photo.' });
         }
 
@@ -1059,9 +1220,9 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
         const eventData = eventRow.data || {};
         const photoWallEnabled = eventData.inviteDesign?.guestPerks?.enablePhotoWall !== false;
 
-        // Authorize either Host/Co-organizer (JWT) OR RSVP'd Guest (valid guestId on this event)
+        // Authorize either Host/Co-organizer (JWT) OR RSVP'd Guest (valid guestId + signed guestToken)
         const hostUser = await resolveOptionalHostUser(req);
-        const isHost = hostUser && canUserManageEvent(eventRow, hostUser);
+        const isHost = Boolean(hostUser && canUserManageEvent(eventRow, hostUser));
 
         let resolvedGuestId = null;
         let uploaderName = null;
@@ -1080,6 +1241,13 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
                 return res.status(403).json({
                     error: 'Please RSVP first (takes 10 seconds!) so we can tag your photos in the party album.',
                     code: 'RSVP_REQUIRED_FOR_PHOTOS',
+                });
+            }
+            const suppliedToken = guestToken || req.headers['x-guest-token'];
+            if (!verifyGuestToken(eventId, guestId, suppliedToken)) {
+                return res.status(403).json({
+                    error: 'Invalid or missing guest authorization token. Please RSVP on this device first.',
+                    code: 'INVALID_GUEST_TOKEN',
                 });
             }
             const guestRes = await query(
@@ -1102,6 +1270,21 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
             uploaderName = formatPrivacySafeDisplayName(gRow.name);
         }
 
+        // Server-side pixel validation + automatic EXIF/GPS metadata stripping via sharp
+        let cleanWebpBuffer;
+        try {
+            cleanWebpBuffer = await sharp(rawBuffer, { limitInputPixels: MAX_PARTY_PHOTO_PIXELS })
+                .rotate()
+                .resize(1400, 1400, { fit: 'inside', withoutEnlargement: true })
+                .webp({ quality: 80 })
+                .toBuffer();
+        } catch {
+            return res.status(400).json({
+                error: 'Invalid or corrupted image file. Please choose a valid photo.',
+            });
+        }
+        const sanitizedImageDataUrl = `data:image/webp;base64,${cleanWebpBuffer.toString('base64')}`;
+
         const countRes = await query(
             'SELECT COUNT(*) AS count FROM event_party_photos WHERE event_id = $1',
             [eventId]
@@ -1112,7 +1295,7 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
             });
         }
 
-        let storedImageUrl = image;
+        let storedImageUrl = sanitizedImageDataUrl;
         let cloudinaryPublicId = null;
 
         const hasCloudinary =
@@ -1128,7 +1311,7 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
                     api_key: process.env.CLOUDINARY_API_KEY,
                     api_secret: process.env.CLOUDINARY_API_SECRET,
                 });
-                const uploaded = await cloudinary.uploader.upload(image, {
+                const uploaded = await cloudinary.uploader.upload(sanitizedImageDataUrl, {
                     folder: `hosteze_party_photos/${eventId}`,
                     resource_type: 'image',
                     transformation: [{ width: 1400, height: 1400, crop: 'limit', quality: 'auto' }],
@@ -1171,7 +1354,10 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
 
         res.status(201).json({
             success: true,
-            photo: insertRes.rows[0],
+            photo: sanitizePublicPhoto(insertRes.rows[0], {
+                isHost,
+                verifiedGuestId: resolvedGuestId,
+            }),
         });
     } catch (error) {
         console.error('[PARTY-PHOTOS-POST] Error:', error);
@@ -1179,10 +1365,12 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
     }
 });
 
-router.delete('/public/events/:eventId/photos/:photoId', async (req, res) => {
+router.delete('/public/events/:eventId/photos/:photoId', partyPhotoUploadLimiter, async (req, res) => {
     try {
         const { eventId, photoId } = req.params;
         const callerGuestId = req.query.guestId || req.body?.guestId || null;
+        const callerGuestToken =
+            req.headers['x-guest-token'] || req.body?.guestToken || req.query.guestToken || null;
 
         const eventRes = await query('SELECT * FROM events WHERE id = $1', [eventId]);
         if (eventRes.rows.length === 0) {
@@ -1200,11 +1388,12 @@ router.delete('/public/events/:eventId/photos/:photoId', async (req, res) => {
         const photo = photoRes.rows[0];
 
         const hostUser = await resolveOptionalHostUser(req);
-        const isHost = hostUser && canUserManageEvent(eventRow, hostUser);
+        const isHost = Boolean(hostUser && canUserManageEvent(eventRow, hostUser));
         const isOriginalGuestUploader =
             Boolean(callerGuestId) &&
             Boolean(photo.guest_id) &&
-            String(callerGuestId) === String(photo.guest_id);
+            String(callerGuestId) === String(photo.guest_id) &&
+            verifyGuestToken(eventId, callerGuestId, callerGuestToken);
 
         if (!isHost && !isOriginalGuestUploader) {
             return res.status(403).json({

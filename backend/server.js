@@ -104,6 +104,7 @@ app.use(helmet({
         },
     },
     crossOriginEmbedderPolicy: false, // Disabled explicitly as it breaks cross-origin images (Cloudinary, Google, etc.)
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     hsts: {
         maxAge: 31536000,
         includeSubDomains: true,
@@ -169,6 +170,13 @@ const smsLimiter = rateLimit({
     windowMs: 60 * 60 * 1000, // 1 hour
     max: 100, // per hour per IP — raised from 10 so hosts sharing a venue/office Wi-Fi aren't locked out of OTP login
     message: 'Too many messages sent from this IP, please try again after an hour.',
+});
+
+const legacyInviteLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 45,
+    skip: () => process.env.NODE_ENV === 'test',
+    message: { error: 'Too many invite requests from this IP, please try again shortly.' },
 });
 
 // Body parser
@@ -2216,7 +2224,7 @@ app.post('/api/events/:eventId/invite-group/:groupId', authMiddleware, async (re
     }
 });
 
-app.put('/api/events/:eventId/guests/:guestId/rsvp', async (req, res) => {
+app.put('/api/events/:eventId/guests/:guestId/rsvp', legacyInviteLimiter, async (req, res) => {
     try {
         const { eventId, guestId } = req.params;
         const { rsvp, rsvpStatus } = req.body;
@@ -2226,7 +2234,10 @@ app.put('/api/events/:eventId/guests/:guestId/rsvp', async (req, res) => {
             rsvpStatus || (rsvp === true ? 'going' : rsvp === false ? 'declined' : 'maybe');
 
         const result = await query(
-            'UPDATE guests SET rsvp = $1, rsvp_status = $2, rsvp_updated_at = CURRENT_TIMESTAMP WHERE id = $3 AND event_id = $4 RETURNING *',
+            `UPDATE guests
+             SET rsvp = $1, rsvp_status = $2, rsvp_updated_at = CURRENT_TIMESTAMP
+             WHERE id = $3 AND event_id = $4
+             RETURNING id, event_id, name, rsvp, rsvp_status, expected_party_size, rsvp_updated_at`,
             [normalizedBool, normalizedStatus, guestId, eventId]
         );
 
@@ -2335,12 +2346,11 @@ app.post('/api/events/:eventId/guests/:guestId/checkin', authMiddleware, async (
 // === INVITE/RSVP ROUTES ===
 // Note: /invite/:eventId is now handled by the React app (see bottom of file)
 
-// Get event and guest data for invite page
-app.get('/api/events/:eventId/invite/:guestId', async (req, res) => {
+// Get event and guest data for invite page (strict public allowlist; no guest PII)
+app.get('/api/events/:eventId/invite/:guestId', legacyInviteLimiter, async (req, res) => {
     try {
         const { eventId, guestId } = req.params;
 
-        // Get event with data column
         const eventResult = await query(
             'SELECT id, title, date, location, description, data FROM events WHERE id = $1',
             [eventId]
@@ -2350,9 +2360,8 @@ app.get('/api/events/:eventId/invite/:guestId', async (req, res) => {
             return res.status(404).json({ error: 'Event not found' });
         }
 
-        // Get guest
         const guestResult = await query(
-            'SELECT id, name, email, phone, rsvp FROM guests WHERE id = $1 AND event_id = $2',
+            'SELECT id, name, rsvp, rsvp_status, expected_party_size FROM guests WHERE id = $1 AND event_id = $2',
             [guestId, eventId]
         );
 
@@ -2360,17 +2369,22 @@ app.get('/api/events/:eventId/invite/:guestId', async (req, res) => {
             return res.status(404).json({ error: 'Guest not found' });
         }
 
-        // Merge data column into event object
-        const event = eventResult.rows[0];
-        const { data, ...eventFields } = event;
-        const mergedEvent = {
-            ...eventFields,
-            ...(data || {}) // Spread the data jsonb fields (includes venue, time, etc.)
+        const eventRow = eventResult.rows[0];
+        const eventData = eventRow.data || {};
+        const safeEvent = {
+            id: eventRow.id,
+            title: eventRow.title,
+            date: eventRow.date,
+            time: eventData.time || null,
+            location: eventRow.location || null,
+            description: eventRow.description || null,
+            venue: eventData.venue || null,
+            inviteDesign: eventData.inviteDesign || {},
         };
 
         res.json({
-            event: mergedEvent,
-            guest: guestResult.rows[0]
+            event: safeEvent,
+            guest: guestResult.rows[0],
         });
     } catch (error) {
         console.error('Fetch invite data error:', error);

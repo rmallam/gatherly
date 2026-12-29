@@ -364,7 +364,7 @@ const Profile = () => {
                     {' • '}
                     <a href="https://events.hosteze.app/delete-account.html" target="_blank" rel="noopener noreferrer" className="footer-links">Data Deletion</a>
                     <br/>
-                    v1.9.6
+                    v1.9.7
                 </div>
             </div>
             
