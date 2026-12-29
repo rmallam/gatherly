@@ -4,6 +4,7 @@ import { Search, Scan, Gem, Mail, Bell, Lock, User, Star, HelpCircle, LogOut, Ar
 import { useAuth } from '../context/AuthContext';
 import { Camera as CapCamera } from '@capacitor/camera';
 import API_URL from '../config/api';
+import { FEATURES } from '../config/features';
 import Cropper from 'react-easy-crop';
 import { getCroppedImg } from '../utils/cropImage';
 
@@ -299,10 +300,12 @@ const Profile = () => {
                     <div className="settings-icon-wrapper"><Scan size={22} /></div>
                     <span>Scan code</span>
                 </button>
-                <button className="settings-list-item" onClick={() => navigate('/pro')}>
-                    <div className="settings-icon-wrapper pro-icon"><Gem size={22} /></div>
-                    <span>HostEze Pro</span>
-                </button>
+                {FEATURES.PRO_UPSELL && (
+                    <button className="settings-list-item" onClick={() => navigate('/pro')}>
+                        <div className="settings-icon-wrapper pro-icon"><Gem size={22} /></div>
+                        <span>HostEze Pro</span>
+                    </button>
+                )}
             </div>
 
             <div className="settings-group">
@@ -361,7 +364,7 @@ const Profile = () => {
                     {' • '}
                     <a href="https://events.hosteze.app/delete-account.html" target="_blank" rel="noopener noreferrer" className="footer-links">Data Deletion</a>
                     <br/>
-                    v1.9.3
+                    v1.9.4
                 </div>
             </div>
             

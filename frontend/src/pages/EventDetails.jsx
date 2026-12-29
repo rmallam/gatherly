@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { useAuth } from '../context/AuthContext';
 import { FEATURES } from '../config/features';
 import QRGenerator from '../components/QRGenerator';
 import BulkImport from '../components/BulkImport';
@@ -20,6 +21,7 @@ const EventDetails = () => {
     const { id } = useParams();
     const navigate = useNavigate();
     const { getEvent, addGuest, addBulkGuests, deleteGuest, deleteEvent } = useApp();
+    const { user } = useAuth();
     const event = getEvent(id);
 
     const [newGuest, setNewGuest] = useState({ name: '', phone: '', email: '' });
@@ -104,7 +106,7 @@ const EventDetails = () => {
         } catch (error) {
             console.error('Failed to add guest:', error);
 
-            if (error.message.includes('limit reached') || error.message.includes('Limit reached') || error.message.includes('upgrade')) {
+            if (FEATURES.PRO_UPSELL && (error.message.includes('limit reached') || error.message.includes('Limit reached') || error.message.includes('upgrade'))) {
                 setUpgradeTriggerReason(error.message);
                 setShowUpgradeModal(true);
             } else {
@@ -386,9 +388,9 @@ const EventDetails = () => {
     };
 
     const handleExportGuests = async () => {
-        // Feature Gating Check
-        if (!user?.subscription_tier || user?.subscription_tier === 'free') {
-            setShowAddGuestModal(false); // Close the sub-modal
+        // Only gate behind Pro when PRO_UPSELL is enabled
+        if (FEATURES.PRO_UPSELL && (!user?.subscription_tier || user?.subscription_tier === 'free')) {
+            setShowAddGuestModal(false);
             setLimitError({
                 message: 'Exporting guest lists is a Pro feature. Upgrade to export your data.',
                 type: 'export_locked'

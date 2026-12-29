@@ -1475,42 +1475,80 @@ app.post('/api/events', authMiddleware, async (req, res) => {
 
 app.put('/api/events/:id', authMiddleware, async (req, res) => {
     try {
-        const { title, date, location, description, country, venue, ...extraData } = req.body;
+        // Do not overwrite guests array inside JSONB data blob
+        const { title, date, location, description, country, venue, guests: _ignoredGuests, ...extraData } = req.body;
 
-        // Sync venue info to top-level location so Overview and Headers display correctly
+        // Sync venue info to top-level location without duplicating repeated street prefixes
         let finalLocation = location;
         if (venue) {
-            if (venue.name && venue.address) {
-                finalLocation = `${venue.name}, ${venue.address}`;
-            } else if (venue.name || venue.address) {
-                finalLocation = venue.name || venue.address;
+            const vName = (venue.name || '').trim();
+            const vAddr = (venue.address || '').trim();
+            if (vName && vAddr) {
+                finalLocation = vAddr.toLowerCase().startsWith(vName.toLowerCase())
+                    ? vAddr
+                    : `${vName}, ${vAddr}`;
+            } else if (vName || vAddr) {
+                finalLocation = vName || vAddr;
             }
             extraData.venue = venue;
         }
 
-        // Store catering, tasks, venue, and other fields in data jsonb column while preserving inviteDesign & aiArtUsed
-        await query(
-            `UPDATE events
-             SET title = $1,
-                 date = $2,
-                 location = $3,
-                 description = $4,
-                 country = COALESCE($5, country),
-                 data = COALESCE(data, '{}'::jsonb) || $6::jsonb
-             WHERE id = $7 AND user_id = $8`,
-            [
-                title,
-                date || null,
-                finalLocation || null,
-                description || null,
-                country || null, // Will use current value due to COALESCE if null
-                JSON.stringify(extraData),
-                req.params.id,
-                req.user.id
-            ]
-        );
+        // Refresh cover_image_url cache-buster so OpenGraph invite previews pick up any new date/title/location
+        const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+        const host = req.get('host') || 'events.hosteze.app';
+        const origin = process.env.PUBLIC_APP_URL
+            ? process.env.PUBLIC_APP_URL.replace(/\/$/, '')
+            : `${proto}://${host}`;
+        const refreshedCoverUrl = `${origin}/api/public/events/${encodeURIComponent(req.params.id)}/og-card.png?v=${Date.now()}`;
 
-        res.json({ success: true });
+        // Store catering, tasks, venue, time, and other fields in data jsonb column while preserving inviteDesign & aiArtUsed
+        try {
+            await query(
+                `UPDATE events
+                 SET title = $1,
+                     date = $2,
+                     location = $3,
+                     description = $4,
+                     country = COALESCE($5, country),
+                     cover_image_url = $7,
+                     data = COALESCE(data, '{}'::jsonb) || $6::jsonb
+                 WHERE id = $8 AND user_id = $9`,
+                [
+                    title,
+                    date || null,
+                    finalLocation || null,
+                    description || null,
+                    country || null,
+                    JSON.stringify(extraData),
+                    refreshedCoverUrl,
+                    req.params.id,
+                    req.user.id
+                ]
+            );
+        } catch (colErr) {
+            await query(
+                `UPDATE events
+                 SET title = $1,
+                     date = $2,
+                     location = $3,
+                     description = $4,
+                     country = COALESCE($5, country),
+                     data = COALESCE(data, '{}'::jsonb) || $6::jsonb
+                 WHERE id = $7 AND user_id = $8`,
+                [
+                    title,
+                    date || null,
+                    finalLocation || null,
+                    description || null,
+                    country || null,
+                    JSON.stringify(extraData),
+                    req.params.id,
+                    req.user.id
+                ]
+            );
+        }
+
+        res.json({ success: true, location: finalLocation || null, cover_image_url: refreshedCoverUrl });
     } catch (error) {
         console.error('Update event error:', error);
         res.status(500).json({ error: 'Server error' });
@@ -1691,21 +1729,24 @@ app.post('/api/events/:eventId/guests', authMiddleware, async (req, res) => {
             return res.status(404).json({ error: 'Event not found' });
         }
 
-        // Check guest limits for Free tier
-        const userResult = await query('SELECT subscription_tier FROM users WHERE id = $1', [req.user.id]);
-        const userTier = userResult.rows[0]?.subscription_tier || 'free';
+        // Check guest limits for Free tier (configurable via FREE_GUEST_LIMIT; 0/unset = disabled while Pro is off)
+        const freeGuestLimit = parseInt(process.env.FREE_GUEST_LIMIT || '0', 10);
+        if (freeGuestLimit > 0) {
+            const userResult = await query('SELECT subscription_tier FROM users WHERE id = $1', [req.user.id]);
+            const userTier = userResult.rows[0]?.subscription_tier || 'free';
 
-        if (userTier === 'free') {
-            const countResult = await query('SELECT COUNT(*) FROM guests WHERE event_id = $1', [req.params.eventId]);
-            const currentCount = parseInt(countResult.rows[0].count);
+            if (userTier === 'free') {
+                const countResult = await query('SELECT COUNT(*) FROM guests WHERE event_id = $1', [req.params.eventId]);
+                const currentCount = parseInt(countResult.rows[0].count, 10);
 
-            if (currentCount >= 50) {
-                return res.status(403).json({
-                    error: 'Free limit reached',
-                    code: 'LIMIT_REACHED',
-                    limit: 50,
-                    message: 'You have reached the limit of 50 guests per event on the Free plan. Please upgrade to Pro to add unlimited guests.'
-                });
+                if (currentCount >= freeGuestLimit) {
+                    return res.status(403).json({
+                        error: 'Free limit reached',
+                        code: 'LIMIT_REACHED',
+                        limit: freeGuestLimit,
+                        message: `You have reached the limit of ${freeGuestLimit} guests per event.`
+                    });
+                }
             }
         }
 
@@ -1910,24 +1951,27 @@ app.post('/api/events/:eventId/guests/bulk', authMiddleware, async (req, res) =>
             return res.status(404).json({ error: 'Event not found' });
         }
 
-        // Check guest limits for Free tier
-        const userResult = await query('SELECT subscription_tier FROM users WHERE id = $1', [req.user.id]);
-        const userTier = userResult.rows[0]?.subscription_tier || 'free';
+        // Check guest limits for Free tier (configurable via FREE_GUEST_LIMIT; 0/unset = disabled while Pro is off)
+        const freeGuestLimit = parseInt(process.env.FREE_GUEST_LIMIT || '0', 10);
+        if (freeGuestLimit > 0) {
+            const userResult = await query('SELECT subscription_tier FROM users WHERE id = $1', [req.user.id]);
+            const userTier = userResult.rows[0]?.subscription_tier || 'free';
 
-        if (userTier === 'free') {
-            const countResult = await query('SELECT COUNT(*) FROM guests WHERE event_id = $1', [req.params.eventId]);
-            const currentCount = parseInt(countResult.rows[0].count);
+            if (userTier === 'free') {
+                const countResult = await query('SELECT COUNT(*) FROM guests WHERE event_id = $1', [req.params.eventId]);
+                const currentCount = parseInt(countResult.rows[0].count, 10);
 
-            if (currentCount + guests.length > 50) {
-                const remaining = Math.max(0, 50 - currentCount);
-                return res.status(403).json({
-                    error: 'Free limit reached',
-                    code: 'LIMIT_REACHED',
-                    limit: 50,
-                    current: currentCount,
-                    remaining: remaining,
-                    message: `You can only add ${remaining} more guests on the Free plan. Please upgrade to Pro for unlimited guests.`
-                });
+                if (currentCount + guests.length > freeGuestLimit) {
+                    const remaining = Math.max(0, freeGuestLimit - currentCount);
+                    return res.status(403).json({
+                        error: 'Free limit reached',
+                        code: 'LIMIT_REACHED',
+                        limit: freeGuestLimit,
+                        current: currentCount,
+                        remaining: remaining,
+                        message: `You can only add ${remaining} more guests to this event.`
+                    });
+                }
             }
         }
 

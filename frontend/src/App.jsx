@@ -4,6 +4,7 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { AuthProvider } from './context/AuthContext';
 import { AppProvider } from './context/AppContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { FEATURES } from './config/features';
 import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -275,11 +276,15 @@ function App() {
                                 </ProtectedRoute>
                             } />
                             <Route path="/pro" element={
-                                <ProtectedRoute>
-                                    <Layout>
-                                        <PaywallPage />
-                                    </Layout>
-                                </ProtectedRoute>
+                                FEATURES.PRO_UPSELL ? (
+                                    <ProtectedRoute>
+                                        <Layout>
+                                            <PaywallPage />
+                                        </Layout>
+                                    </ProtectedRoute>
+                                ) : (
+                                    <Navigate to="/" replace />
+                                )
                             } />
                             <Route path="*" element={<SmartNotFoundRoute />} />
                         </Routes>

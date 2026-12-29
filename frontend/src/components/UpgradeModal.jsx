@@ -1,10 +1,13 @@
 import React from 'react';
 import { X, Check } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { FEATURES } from '../config/features';
 import './UpgradeModal.css';
 
 const UpgradeModal = ({ isOpen, onClose, triggerReason }) => {
-    if (!isOpen) return null;
+    const navigate = useNavigate();
+
+    if (!FEATURES.PRO_UPSELL || !isOpen) return null;
 
     const benefits = [
         "Unlimited Events (Free limit: 3)",
@@ -12,8 +15,6 @@ const UpgradeModal = ({ isOpen, onClose, triggerReason }) => {
         "Advanced Budget Tracking",
         "Ad-free Experience"
     ];
-
-    const navigate = useNavigate();
 
     const handleUpgrade = () => {
         onClose();

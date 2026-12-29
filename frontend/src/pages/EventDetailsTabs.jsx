@@ -3,7 +3,8 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import TabNavigation from '../components/TabNavigation';
 import OverviewTab from '../components/tabs/OverviewTab';
-import { LayoutDashboard, Users, MessageCircle, ArrowLeft, Trash2, Calendar, Image as ImageIcon, ClipboardList, DollarSign, ScanLine } from 'lucide-react';
+import EditEventModal from '../components/EditEventModal';
+import { LayoutDashboard, Users, MessageCircle, ArrowLeft, Trash2, Pencil, Calendar, Image as ImageIcon, ClipboardList, DollarSign, ScanLine } from 'lucide-react';
 import { FEATURES } from '../config/features';
 
 import './EventDetails.css';
@@ -34,6 +35,7 @@ const EventDetailsTabs = () => {
     const event = getEvent(id);
     const [activeTab, setActiveTab] = useState('overview');
     const [showDeleteEventConfirm, setShowDeleteEventConfirm] = useState(false);
+    const [showEditEventModal, setShowEditEventModal] = useState(false);
     const [tabsCollapsed, setTabsCollapsed] = useState(false);
 
     if (!event) {
@@ -169,6 +171,24 @@ const EventDetailsTabs = () => {
                             <MessageCircle size={16} strokeWidth={2.5} /> Wall
                         </Link>
                     )}
+                    {event.role !== 'guest' && (
+                        <button
+                            type="button"
+                            onClick={() => setShowEditEventModal(true)}
+                            id="edit-event-button"
+                            data-testid="edit-event-button"
+                            className="btn-delete-event"
+                            title="Edit Event Date & Details"
+                            aria-label="Edit Event Date and Details"
+                            style={{
+                                color: '#a5b4fc',
+                                borderColor: 'rgba(129, 140, 248, 0.35)',
+                                background: 'rgba(99, 102, 241, 0.14)',
+                            }}
+                        >
+                            <Pencil size={16} />
+                        </button>
+                    )}
                     <button
                         onClick={() => setShowDeleteEventConfirm(true)}
                         id="delete-event-button"
@@ -197,7 +217,13 @@ const EventDetailsTabs = () => {
 
                 {/* Tab Content */}
                 <div>
-                    {activeTab === 'overview' && <OverviewTab event={event} onTabChange={setActiveTab} />}
+                    {activeTab === 'overview' && (
+                        <OverviewTab
+                            event={event}
+                            onTabChange={setActiveTab}
+                            onEditEvent={() => setShowEditEventModal(true)}
+                        />
+                    )}
                     {activeTab === 'guests' && <EventDetails />}
                     <Suspense fallback={<TabLoading />}>
                         {activeTab === 'schedule' && <ScheduleTab event={event} />}
@@ -248,6 +274,11 @@ const EventDetailsTabs = () => {
                         </div>
                     </div>
                 )}
+                <EditEventModal
+                    isOpen={showEditEventModal}
+                    onClose={() => setShowEditEventModal(false)}
+                    event={event}
+                />
             </div>
         </div>
     );

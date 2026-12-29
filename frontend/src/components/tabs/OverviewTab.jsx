@@ -1,19 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { useBackButton } from '../../hooks/useBackButton';
 import { useNavigate } from 'react-router-dom';
-import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2 } from 'lucide-react';
+import { Calendar, MapPin, Users, CheckCircle, X, DollarSign, Clock, Sparkles, Wand2, Copy, Share2, Pencil } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
 import GenerateInviteModal from '../GenerateInviteModal';
-import { getInviteTheme, getGroupInviteUrl } from '../../utils/inviteThemes';
+import EditEventModal from '../EditEventModal';
+import { getInviteTheme, getGroupInviteUrl, formatCleanVenueLine } from '../../utils/inviteThemes';
 import { shareInvitePosterAndLink } from '../../utils/invitePosterShare';
 import CategoryTourWrapper from '../tours/CategoryTourWrapper';
 import { formatCurrency } from '../../utils/currencyUtils';
 import '../../pages/EventTabs.css';
 import { FEATURES } from '../../config/features';
 
-const OverviewTab = ({ event, onTabChange }) => {
+const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
     const { API_URL } = useApp();
     const navigate = useNavigate();
     const [showGuestModal, setShowGuestModal] = useState(false);
@@ -22,7 +23,16 @@ const OverviewTab = ({ event, onTabChange }) => {
     const [modalGuests, setModalGuests] = useState([]);
     const [showAIOptimizer, setShowAIOptimizer] = useState(false);
     const [showInviteStudio, setShowInviteStudio] = useState(false);
+    const [showLocalEditModal, setShowLocalEditModal] = useState(false);
     const [copiedGroupLink, setCopiedGroupLink] = useState(false);
+
+    const openEditModal = () => {
+        if (onEditEvent) {
+            onEditEvent();
+        } else {
+            setShowLocalEditModal(true);
+        }
+    };
 
     // Shared Event Data State
     const [sharedData, setSharedData] = useState({
@@ -307,43 +317,51 @@ const OverviewTab = ({ event, onTabChange }) => {
                 }}>
                     {event.title}
                 </h1>
-                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 16, fontSize: '15px', color: 'var(--text-secondary)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, fontSize: '15px', color: 'var(--text-secondary)' }}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <Clock size={16} className="text-tertiary" />
-                        {event.date ? new Date(event.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'TBD'}
+                        {event.date
+                            ? new Date(event.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                            : 'Date TBD'}
+                        {(event.time || event.data?.time) ? ` • ${event.time || event.data?.time}` : ''}
                     </span>
-                    {event.location && (
+                    {formatCleanVenueLine(event) && (
                         <>
                             <span style={{ width: 4, height: 4, background: 'var(--text-tertiary)', borderRadius: '50%' }}></span>
                             <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                                 <MapPin size={16} className="text-tertiary" />
                                 <a 
-                                    href={`https://maps.google.com/?q=${encodeURIComponent(event.location)}`}
+                                    href={`https://maps.google.com/?q=${encodeURIComponent(formatCleanVenueLine(event))}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     style={{ color: 'inherit', textDecoration: 'none', cursor: 'pointer' }}
                                 >
-                                    {event.location}
+                                    {formatCleanVenueLine(event)}
                                 </a>
                             </span>
                         </>
                     )}
-                    {event.country && (
-                        <>
-                            <span style={{ width: 4, height: 4, background: 'var(--text-tertiary)', borderRadius: '50%' }}></span>
-                            <span style={{
-                                display: 'flex',
+                    {event.role !== 'guest' && (
+                        <button
+                            type="button"
+                            onClick={openEditModal}
+                            style={{
+                                display: 'inline-flex',
                                 alignItems: 'center',
-                                gap: 6,
-                                background: 'var(--bg-secondary)',
-                                padding: '2px 8px',
-                                borderRadius: '6px',
-                                fontSize: '12px',
-                                fontWeight: 600
-                            }}>
-                                🏳️ {event.country}
-                            </span>
-                        </>
+                                gap: 5,
+                                minHeight: 34,
+                                padding: '4px 11px',
+                                borderRadius: 999,
+                                border: '1px solid rgba(129, 140, 248, 0.4)',
+                                background: 'rgba(99, 102, 241, 0.14)',
+                                color: '#c7d2fe',
+                                fontSize: '12.5px',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                            }}
+                        >
+                            <Pencil size={13} /> Edit Date &amp; Details
+                        </button>
                     )}
                 </div>
             </div>
@@ -628,6 +646,14 @@ const OverviewTab = ({ event, onTabChange }) => {
                 onClose={() => setShowInviteStudio(false)}
                 event={event}
             />
+
+            {!onEditEvent && (
+                <EditEventModal
+                    isOpen={showLocalEditModal}
+                    onClose={() => setShowLocalEditModal(false)}
+                    event={event}
+                />
+            )}
         </div >
     );
 };

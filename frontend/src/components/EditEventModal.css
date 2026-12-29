@@ -1,0 +1,170 @@
+.edit-event-dialog {
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 22px;
+    background: #0f172a;
+    color: #f8fafc;
+    width: min(94vw, 480px);
+    max-height: 90dvh;
+    margin: auto;
+    box-shadow: 0 28px 60px rgba(0, 0, 0, 0.65);
+}
+
+.edit-event-dialog[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+.edit-event-dialog:modal {
+    overscroll-behavior: contain;
+}
+
+.edit-event-dialog::backdrop {
+    background: rgba(2, 6, 23, 0.76);
+    backdrop-filter: blur(5px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+}
+
+.edit-event-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 1rem 1.15rem;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    flex-shrink: 0;
+}
+
+.edit-event-title {
+    margin: 0;
+    font-size: 1.1rem;
+    font-weight: 800;
+    color: #f8fafc;
+}
+
+.edit-event-close-btn {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    border: none;
+    background: rgba(255, 255, 255, 0.07);
+    color: #cbd5e1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.edit-event-close-btn:focus-visible {
+    outline: 3px solid #818cf8;
+    outline-offset: 2px;
+}
+
+.edit-event-form {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.1rem 1.15rem;
+    gap: 1rem;
+}
+
+.edit-event-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.edit-event-field label {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: #cbd5e1;
+}
+
+.edit-event-row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.75rem;
+}
+
+@media (max-width: 420px) {
+    .edit-event-row-2 {
+        grid-template-columns: 1fr;
+    }
+}
+
+.edit-event-input,
+.edit-event-textarea {
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: max(1rem, 1em);
+    line-height: 1.4;
+    min-height: 48px;
+    padding: 0.7rem 0.85rem;
+    border-radius: 12px;
+    border: 1px solid rgba(148, 163, 184, 0.32);
+    background: rgba(15, 23, 42, 0.85);
+    color: #f8fafc;
+    color-scheme: dark;
+}
+
+@media (pointer: coarse) {
+    .edit-event-input {
+        min-height: 52px;
+    }
+}
+
+.edit-event-textarea {
+    min-height: 84px;
+    resize: vertical;
+}
+
+.edit-event-input:focus-visible,
+.edit-event-textarea:focus-visible {
+    outline: 3px solid #818cf8;
+    outline-offset: 2px;
+    border-color: #818cf8;
+}
+
+.edit-event-input:user-invalid {
+    border-color: #f87171;
+}
+
+.edit-event-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.65rem;
+    padding-top: 0.4rem;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.edit-event-btn-cancel,
+.edit-event-btn-save {
+    min-height: 48px;
+    padding: 0.65rem 1.15rem;
+    border-radius: 12px;
+    font: inherit;
+    font-size: 0.92rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.edit-event-btn-cancel {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: transparent;
+    color: #cbd5e1;
+}
+
+.edit-event-btn-save {
+    border: none;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    color: #ffffff;
+}
+
+.edit-event-btn-cancel:focus-visible,
+.edit-event-btn-save:focus-visible {
+    outline: 3px solid #818cf8;
+    outline-offset: 2px;
+}

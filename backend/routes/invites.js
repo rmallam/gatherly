@@ -409,7 +409,7 @@ router.post('/events/:id/ai-invite-backdrop', inviteAiLimiter, authMiddleware, a
                 code: 'INVITE_ART_LIMIT_REACHED',
                 message:
                     quota.tier === 'free'
-                        ? `Free events include ${quota.limit} custom AI artwork generations (unlimited designer themes & community backdrops remain free!). Upgrade to Pro for ${PRO_ART_LIMIT_PER_EVENT} custom artworks per event.`
+                        ? `Each event includes ${quota.limit} custom AI artwork generations — all 12 designer themes and community backdrops remain unlimited & free!`
                         : `You have used all ${quota.limit} custom AI artwork generations for this event.`,
                 aiArtCredits: quota,
             });
