@@ -162,9 +162,16 @@ const PublicInvitation = () => {
         const activeChoice = choiceOverride || selectedChoice;
         if (!activeChoice) return;
 
+        const qrEnabled = Boolean(
+            (event?.inviteDesign || event?.data?.inviteDesign)?.guestPerks?.enableQrPass
+        );
         const trimmedName = (guestName || guest?.name || '').trim();
         if (!guest && !trimmedName) {
-            setFormError('Please enter your name to claim your RSVP & QR ticket.');
+            setFormError(
+                qrEnabled
+                    ? 'Please enter your name to claim your RSVP & QR pass.'
+                    : 'Please enter your name to confirm your RSVP.'
+            );
             return;
         }
 
@@ -218,7 +225,11 @@ const PublicInvitation = () => {
 
             if (activeChoice === 'going') {
                 fireCelebrationConfetti();
-                setFeedbackBanner("🎉 You're on the list! Your QR entry pass is ready below.");
+                setFeedbackBanner(
+                    qrEnabled
+                        ? "🎉 You're on the list! Your check-in QR pass is ready below."
+                        : "🎉 You're on the list! Can't wait to celebrate with you."
+                );
             } else if (activeChoice === 'maybe') {
                 setFeedbackBanner("✨ Marked as Maybe! Update anytime from this link.");
             } else {
@@ -323,6 +334,7 @@ const PublicInvitation = () => {
         enablePotluck: Boolean(design.guestPerks?.enablePotluck),
         showGuestWall: design.guestPerks?.showGuestWall !== false,
         enablePhotoWall: design.guestPerks?.enablePhotoWall !== false,
+        enableQrPass: Boolean(design.guestPerks?.enableQrPass),
     };
 
     const venue = getVenue(event);
@@ -803,7 +815,7 @@ const PublicInvitation = () => {
 
                             <div className="public-invite-field">
                                 <label htmlFor={`${uid}-phone`}>
-                                    Mobile / WhatsApp (Optional — saves your QR pass)
+                                    Mobile / WhatsApp (Optional — for event updates)
                                 </label>
                                 <input
                                     id={`${uid}-phone`}
@@ -976,7 +988,9 @@ const PublicInvitation = () => {
                                 {isSubmitting
                                     ? 'Confirming...'
                                     : selectedChoice === 'going'
-                                      ? 'Confirm RSVP & Get QR Pass 🎉'
+                                      ? perks.enableQrPass
+                                          ? 'Confirm RSVP & Get QR Pass 🎉'
+                                          : 'Confirm My RSVP 🎉'
                                       : 'Save My Response'}
                             </button>
                         </form>
@@ -1165,15 +1179,15 @@ const PublicInvitation = () => {
                     )}
                 </section>
 
-                {/* 4. DIGITAL QR ENTRY TICKET (Shown immediately once guest is identified & not declined) */}
-                {guest && currentStatus !== 'declined' && (
+                {/* 4. OPTIONAL DOOR CHECK-IN QR PASS (Only rendered when host enables enableQrPass) */}
+                {perks.enableQrPass && guest && currentStatus !== 'declined' && (
                     <section className="public-invite-glass-card" style={{ ...cardSurfaceStyle, textAlign: 'center' }}>
                         <div
                             style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
                                 gap: '0.4rem',
-                                fontSize: '0.82rem',
+                                fontSize: '0.8rem',
                                 fontWeight: 800,
                                 color: theme.accent,
                                 textTransform: 'uppercase',
@@ -1181,14 +1195,15 @@ const PublicInvitation = () => {
                                 marginBottom: '0.75rem',
                             }}
                         >
-                            <CheckCircle2 size={16} /> Your VIP Door Check-In Pass
+                            <CheckCircle2 size={16} /> Door Check-In Pass
                         </div>
-                        <div style={{ maxWidth: 360, margin: '0 auto' }}>
+                        <div style={{ maxWidth: 330, margin: '0 auto' }}>
                             <QRGenerator
                                 payload={{ e: event.id, g: guest.id }}
                                 name={`${guest.name}${(guest.expected_party_size || 1) > 1 ? ` (+${guest.expected_party_size - 1})` : ''}`}
                                 eventTitle={event.title}
                                 phoneNumber={guest.phone || guestPhone || undefined}
+                                theme={theme}
                             />
                         </div>
                     </section>
@@ -1482,7 +1497,7 @@ const PublicInvitation = () => {
                             lineHeight: 1.5,
                         }}
                     >
-                        Design an AI-styled invite in 10 seconds, collect RSVPs &amp; shared party photos on one WhatsApp link, and check guests in with a QR scan — free on <strong>HostEze</strong>.
+                        Design an AI-styled invite in 10 seconds, collect RSVPs, dietary needs &amp; shared party photos on one WhatsApp link — free on <strong>HostEze</strong>.
                     </p>
                     <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '0.55rem' }}>
                         <a

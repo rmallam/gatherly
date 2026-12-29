@@ -116,7 +116,7 @@ describe('PublicInvitation Interactive Open-Link Guest Flow', () => {
             target: { value: 'Jai Ho' },
         });
 
-        fireEvent.click(screen.getByRole('button', { name: /Confirm RSVP & Get QR Pass/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Confirm My RSVP/i }));
 
         await waitFor(() => {
             expect(mockSubmitPublicRSVP).toHaveBeenCalledWith(
@@ -131,9 +131,52 @@ describe('PublicInvitation Interactive Open-Link Guest Flow', () => {
             );
         });
 
-        // Verify VIP QR Entry Ticket & Shared Party Photo Album appear on the public invite
-        expect(await screen.findByText(/Your VIP Door Check-In Pass/i)).toBeInTheDocument();
+        // By default (house/birthday parties), QR Pass is OFF while Shared Party Photo Album appears cleanly
+        expect(await screen.findByText(/Can't wait to celebrate with you/i)).toBeInTheDocument();
+        expect(screen.queryByText(/Door Check-In Pass/i)).not.toBeInTheDocument();
         expect(screen.getByText(/Shared Party Photo Album/i)).toBeInTheDocument();
         expect(screen.getByText(/Loved this interactive invite/i)).toBeInTheDocument();
+    });
+
+    it('renders sleek theme-matched Door Check-In Pass when host opts in via enableQrPass', async () => {
+        mockFetchPublicEvent.mockResolvedValue({
+            ...sampleEvent,
+            inviteDesign: {
+                ...sampleEvent.inviteDesign,
+                guestPerks: {
+                    ...sampleEvent.inviteDesign.guestPerks,
+                    enableQrPass: true,
+                },
+            },
+        });
+        mockSubmitPublicRSVP.mockResolvedValue({
+            success: true,
+            guestToken: 'b'.repeat(64),
+            guest: {
+                id: 'new-guest-100',
+                name: 'Ananya Sen',
+                rsvp: true,
+                rsvp_status: 'going',
+                expected_party_size: 1,
+            },
+        });
+
+        const { container } = render(
+            <MemoryRouter initialEntries={['/invite/evt-safari-5']}>
+                <Routes>
+                    <Route path="/invite/:id" element={<PublicInvitation />} />
+                </Routes>
+            </MemoryRouter>
+        );
+
+        expect(await screen.findByText("Aarav's Safari Adventure")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /Going/i }));
+        fireEvent.change(screen.getByLabelText(/Your Name/i), {
+            target: { value: 'Ananya Sen' },
+        });
+        fireEvent.click(screen.getByRole('button', { name: /Confirm RSVP & Get QR Pass/i }));
+
+        expect(await screen.findByText(/Door Check-In Pass/i)).toBeInTheDocument();
+        expect(container.querySelector('.themed-qr-pass')).not.toBeNull();
     });
 });

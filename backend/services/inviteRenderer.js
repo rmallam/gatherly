@@ -452,8 +452,16 @@ export async function renderInviteCardPng(event, { mode = 'og' } = {}) {
             ? `${venueObj.name}, ${venueObj.address}`
             : venueObj?.name || venueObj?.address || event.location) || 'RSVP for location details';
     const locationLines = wrapLines(rawLocation, isPoster ? 38 : 54, 2);
+    const enableQrPass = Boolean(design.guestPerks?.enableQrPass);
     const dressOrVibe = escapeXml(
-        (design.vibeTag || (design.dressCode ? `Dress Code: ${design.dressCode}` : 'Tap to RSVP & claim your QR pass')).slice(0, 56)
+        (
+            design.vibeTag ||
+            (design.dressCode
+                ? `Dress Code: ${design.dressCode}`
+                : enableQrPass
+                  ? 'Tap to RSVP & claim your QR pass'
+                  : 'Tap link to RSVP & join the celebration')
+        ).slice(0, 56)
     );
 
     const cx = Math.round(width / 2);
@@ -512,7 +520,7 @@ export async function renderInviteCardPng(event, { mode = 'og' } = {}) {
         </text>
         ${
             isPoster
-                ? `<text x="${cx}" y="${height - 52}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="18" fill="${mutedColor}" opacity="0.85">RSVP &amp; Digital Entry Pass • HostEze</text>`
+                ? `<text x="${cx}" y="${height - 52}" text-anchor="middle" font-family="${theme.bodyFont}" font-size="18" fill="${mutedColor}" opacity="0.85">${enableQrPass ? 'RSVP &amp; Digital Entry Pass • HostEze' : '10-Second RSVP &amp; Shared Party Photos • HostEze'}</text>`
                 : ''
         }
     </svg>`;

@@ -289,6 +289,7 @@ export function renderInvitePosterSync(event, loadedBackdropImg = null) {
     }
 
     // 9. Bottom RSVP Call-To-Action Button Banner
+    const enableQrPass = Boolean(design.guestPerks?.enableQrPass);
     const ctaY = 988;
     drawRoundedRect(ctx, 115, ctaY, W - 230, 78, 39);
     ctx.fillStyle = theme.accent;
@@ -296,13 +297,25 @@ export function renderInvitePosterSync(event, loadedBackdropImg = null) {
 
     ctx.font = '800 26px system-ui, -apple-system, sans-serif';
     ctx.fillStyle = theme.buttonText || '#090618';
-    ctx.fillText('🎉  Tap Link in Message to RSVP & Get QR Pass', W / 2, ctaY + 25);
+    ctx.fillText(
+        enableQrPass
+            ? '🎉  Tap Link in Message to RSVP & Get QR Pass'
+            : '🎉  Tap Link in Message to RSVP in 10 Seconds',
+        W / 2,
+        ctaY + 25
+    );
 
     // 10. Subtle Brand Footer
     ctx.font = '700 18px system-ui, -apple-system, sans-serif';
     ctx.fillStyle = secondaryTextColor;
     ctx.globalAlpha = 0.72;
-    ctx.fillText('HOSTEZE  •  10-SECOND RSVP  •  SONG REQUESTS  •  VIP QR ENTRY', W / 2, 1106);
+    ctx.fillText(
+        enableQrPass
+            ? 'HOSTEZE  •  10-SECOND RSVP  •  SONG REQUESTS  •  QR CHECK-IN'
+            : 'HOSTEZE  •  10-SECOND RSVP  •  SONG REQUESTS  •  SHARED PHOTOS',
+        W / 2,
+        1106
+    );
     ctx.globalAlpha = 1;
 
     try {

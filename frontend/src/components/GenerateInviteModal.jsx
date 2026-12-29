@@ -71,7 +71,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const [headline, setHeadline] = useState(existingDesign.headline || event?.title || '');
     const [message, setMessage] = useState(
         existingDesign.message ||
-            'Join us for an unforgettable celebration! Tap below to RSVP in seconds and grab your digital entry pass.'
+            'Join us for an unforgettable celebration! Tap below to RSVP in seconds — we cannot wait to celebrate with you.'
     );
     const [dressCode, setDressCode] = useState(existingDesign.dressCode || '');
     const [vibeTag, setVibeTag] = useState(existingDesign.vibeTag || '');
@@ -85,6 +85,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         enablePotluck: Boolean(existingDesign.guestPerks?.enablePotluck),
         showGuestWall: existingDesign.guestPerks?.showGuestWall !== false,
         enablePhotoWall: existingDesign.guestPerks?.enablePhotoWall !== false,
+        enableQrPass: Boolean(existingDesign.guestPerks?.enableQrPass),
     });
 
     const [sharedBackdrops, setSharedBackdrops] = useState([]);
@@ -106,7 +107,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         setHeadline(d.headline || event.title || '');
         setMessage(
             d.message ||
-                'Join us for an unforgettable celebration! Tap below to RSVP in seconds and grab your digital entry pass.'
+                'Join us for an unforgettable celebration! Tap below to RSVP in seconds — we cannot wait to celebrate with you.'
         );
         setDressCode(d.dressCode || '');
         setVibeTag(d.vibeTag || '');
@@ -120,6 +121,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
             enablePotluck: Boolean(d.guestPerks?.enablePotluck),
             showGuestWall: d.guestPerks?.showGuestWall !== false,
             enablePhotoWall: d.guestPerks?.enablePhotoWall !== false,
+            enableQrPass: Boolean(d.guestPerks?.enableQrPass),
         });
         setStatusMessage('');
         setErrorMessage('');
@@ -625,7 +627,8 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                     guestPerks.allowOpenRsvp && '10s Group RSVP',
                                     guestPerks.enableSongRequests && '🎵 Song Requests',
                                     guestPerks.enablePotluck && '🍲 Potluck',
-                                    '🎟️ Instant QR Pass',
+                                    guestPerks.enablePhotoWall !== false && '📸 Party Photos',
+                                    guestPerks.enableQrPass && '🎟️ Door QR Pass',
                                 ]
                                     .filter(Boolean)
                                     .join(' • ')}
@@ -904,6 +907,16 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                                     }
                                 />
                                 <span>📸 Shared Party Photo Album</span>
+                            </label>
+                            <label className="invite-perk-label">
+                                <input
+                                    type="checkbox"
+                                    checked={Boolean(guestPerks.enableQrPass)}
+                                    onChange={(e) =>
+                                        setGuestPerks({ ...guestPerks, enableQrPass: e.target.checked })
+                                    }
+                                />
+                                <span>🎟️ Door Check-In QR Pass (Ticketed / Venue Events)</span>
                             </label>
                         </div>
                     </fieldset>

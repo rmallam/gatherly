@@ -298,6 +298,12 @@ function sanitizeInviteDesignPayload(incoming = {}, existing = {}, eventTitle = 
                 : existingPerks.enablePhotoWall !== undefined
                   ? Boolean(existingPerks.enablePhotoWall)
                   : true,
+        enableQrPass:
+            incomingPerks.enableQrPass !== undefined
+                ? Boolean(incomingPerks.enableQrPass)
+                : existingPerks.enableQrPass !== undefined
+                  ? Boolean(existingPerks.enableQrPass)
+                  : false,
     };
 
     let backdropUrl =
@@ -331,7 +337,7 @@ function sanitizeInviteDesignPayload(incoming = {}, existing = {}, eventTitle = 
             'Special Gathering',
         message:
             sanitizeText(incoming.message ?? existing.message, 480) ||
-            'Tap below to RSVP in seconds and claim your QR entry pass.',
+            'Tap below to RSVP in seconds — we cannot wait to celebrate with you!',
         dressCode: sanitizeText(incoming.dressCode ?? existing.dressCode, 60) || '',
         vibeTag: sanitizeText(incoming.vibeTag ?? existing.vibeTag, 60) || preset.name,
         whatsappBlurb: sanitizeText(incoming.whatsappBlurb ?? existing.whatsappBlurb, 320) || '',

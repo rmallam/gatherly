@@ -106,9 +106,9 @@ function buildFallbackInviteDesign(eventData, { tone = 'Casual', theme = '', the
   const message =
     tone === 'Formal'
       ? `We would be honored by your presence at ${eventData.title || 'our celebration'} on ${formattedDate}. Join us at ${venueLabel} for a memorable evening.`
-      : `Join us for ${eventData.title || 'an unforgettable celebration'} on ${formattedDate} at ${venueLabel}! Tap below to RSVP in seconds and grab your entry pass.`;
+      : `Join us for ${eventData.title || 'an unforgettable celebration'} on ${formattedDate} at ${venueLabel}! Tap below to RSVP in seconds — we can't wait to celebrate with you.`;
 
-  const whatsappBlurb = `${preset.emojis[0]} You're invited to *${eventData.title || 'our event'}*! (${formattedDate})${theme ? ` • Vibe: ${theme}` : ''}\nTap below to RSVP in 10 seconds & get your QR pass:`;
+  const whatsappBlurb = `${preset.emojis[0]} You're invited to *${eventData.title || 'our event'}*! (${formattedDate})${theme ? ` • Vibe: ${theme}` : ''}\nTap below to RSVP in 10 seconds:`;
 
   return {
     themeId: preset.id,

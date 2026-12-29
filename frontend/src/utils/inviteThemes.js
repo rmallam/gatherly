@@ -316,9 +316,14 @@ export function buildCleanWhatsAppInviteText(event, inviteUrl, guestName = '') {
         .filter(Boolean)
         .join('\n');
 
+    const enableQrPass = Boolean(design.guestPerks?.enableQrPass);
+    const ctaLine = enableQrPass
+        ? 'Tap below to RSVP in 10 seconds & get your QR entry pass:'
+        : 'Tap below to RSVP in 10 seconds:';
+
     return `${leadEmoji} ${greeting}You're invited to *${design.headline || event?.title || 'our celebration'}*!${
         details ? `\n\n${details}` : ''
-    }\n\nTap below to RSVP in 10 seconds & get your QR entry pass:\n👉 ${inviteUrl}`;
+    }\n\n${ctaLine}\n👉 ${inviteUrl}`;
 }
 
 function parseEventStartEndDates(event) {

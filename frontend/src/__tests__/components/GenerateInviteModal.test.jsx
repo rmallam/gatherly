@@ -108,6 +108,10 @@ describe('GenerateInviteModal (Host AI Invite Studio)', () => {
         expect(screen.getByText(/Festive Indian & Gold/i)).toBeInTheDocument();
         expect(screen.getByText(/2 left/i)).toBeInTheDocument();
 
+        // Verify Door Check-In QR Pass is OFF by default for personal/house parties
+        const qrToggle = screen.getByLabelText(/Door Check-In QR Pass/i);
+        expect(qrToggle.checked).toBe(false);
+
         // Toggle Potluck perk & Save Design
         fireEvent.click(screen.getByLabelText(/Potluck/i));
         fireEvent.click(screen.getByRole('button', { name: 'Save Design' }));
@@ -117,7 +121,10 @@ describe('GenerateInviteModal (Host AI Invite Studio)', () => {
                 expect.objectContaining({
                     themeId: 'royal-marigold',
                     headline: 'Royal Diwali Celebration',
-                    guestPerks: expect.objectContaining({ enablePotluck: true }),
+                    guestPerks: expect.objectContaining({
+                        enablePotluck: true,
+                        enableQrPass: false,
+                    }),
                 })
             );
         });

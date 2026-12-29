@@ -5,7 +5,7 @@ import { Capacitor } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 
-const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }) => {
+const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false, theme = null }) => {
     const qrRef = useRef();
     const [sharing, setSharing] = useState(false);
 
@@ -22,7 +22,6 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
             // Try Capacitor Filesystem for Android/iOS
             try {
                 if (Capacitor.isNativePlatform()) {
-                    // Convert blob to base64
                     const reader = new FileReader();
                     reader.readAsDataURL(blob);
                     await new Promise(resolve => reader.onloadend = resolve);
@@ -30,7 +29,7 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
 
                     const fileName = `invite-${name.replace(/\s+/g, '-').toLowerCase()}-${Date.now()}.png`;
 
-                    const result = await Filesystem.writeFile({
+                    await Filesystem.writeFile({
                         path: fileName,
                         data: base64Data,
                         directory: Directory.Documents
@@ -43,7 +42,6 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
                 console.log('Not a native platform, using browser download:', err);
             }
 
-            // Fallback to browser download
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.download = `invite-${name.replace(/\s+/g, '-').toLowerCase()}.png`;
@@ -64,16 +62,13 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
 
             const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
 
-            // Try Capacitor Share API for native platforms
             try {
                 if (Capacitor.isNativePlatform()) {
-                    // Convert blob to base64
                     const reader = new FileReader();
                     reader.readAsDataURL(blob);
                     await new Promise(resolve => reader.onloadend = resolve);
                     const base64Data = reader.result.split(',')[1];
 
-                    // Save to temp file
                     const fileName = `${name}-qr-code.png`;
                     const savedFile = await Filesystem.writeFile({
                         path: fileName,
@@ -81,7 +76,6 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
                         directory: Directory.Cache
                     });
 
-                    // Share the file
                     await Share.share({
                         title: 'Event QR Code',
                         text: `QR Code for ${name} - ${eventTitle}`,
@@ -96,22 +90,18 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
                 console.log('Capacitor share not available, trying web API:', err);
             }
 
-            // Fallback to Web Share API
             const file = new File([blob], `${name}-qr-ticket.png`, { type: 'image/png' });
 
             if (navigator.canShare && navigator.canShare({ files: [file] })) {
                 await navigator.share({ files: [file], title: 'Event QR Code' });
             } else if (navigator.share) {
-                // If can't share files, try just sharing text
                 await navigator.share({ text: 'Event QR Code', title: 'Event QR Code' });
             } else {
-                // Final fallback to download
                 handleDownload();
             }
         } catch (error) {
             if (error.name !== 'AbortError') {
                 console.error('Error sharing:', error);
-                // Fallback to download
                 handleDownload();
             }
         } finally {
@@ -119,114 +109,186 @@ const QRGenerator = ({ payload, name, eventTitle, phoneNumber, minimal = false }
         }
     };
 
+    const isThemed = Boolean(theme);
+    const borderColor = isThemed ? theme.cardBorder : 'var(--border)';
+    const primaryText = isThemed ? theme.textPrimary : 'var(--text-primary)';
+    const secondaryText = isThemed ? theme.textSecondary : 'var(--text-secondary)';
+    const accentColor = isThemed ? theme.accent : '#818cf8';
+
     return (
-        <div ref={qrRef} className={`card ${minimal ? 'minimal-qr' : ''}`} style={{ width: '100%', overflow: 'hidden', background: minimal ? 'transparent' : undefined, boxShadow: minimal ? 'none' : undefined, border: minimal ? 'none' : undefined }}>
-            {/* Header */}
+        <div
+            ref={qrRef}
+            className={minimal ? 'minimal-qr' : isThemed ? 'themed-qr-pass' : 'card'}
+            style={{
+                width: '100%',
+                padding: 0,
+                overflow: 'hidden',
+                borderRadius: minimal ? 0 : 20,
+                background: minimal
+                    ? 'transparent'
+                    : isThemed
+                      ? theme.isLight
+                          ? 'rgba(255, 255, 255, 0.72)'
+                          : 'rgba(8, 12, 26, 0.52)'
+                      : 'var(--bg-card)',
+                boxShadow: minimal ? 'none' : '0 12px 30px rgba(0, 0, 0, 0.18)',
+                border: minimal ? 'none' : `1px solid ${borderColor}`,
+            }}
+        >
+            {/* Ticket Stub Header */}
             {!minimal && (
-            <div style={{
-                background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-                padding: '1.5rem 1.25rem',
-                textAlign: 'center'
-            }}>
-                <p style={{
-                    color: 'rgba(255, 255, 255, 0.9)',
-                    fontSize: '0.6875rem',
-                    fontWeight: '600',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.05em',
-                    marginBottom: '0.375rem'
-                }}>
-                    {eventTitle}
-                </p>
-                <h4 style={{
-                    color: 'white',
-                    fontSize: '1.375rem',
-                    fontWeight: '700',
-                    margin: '0',
-                    lineHeight: '1.2'
-                }}>
-                    {name}
-                </h4>
-                {phoneNumber && (
-                    <p style={{
-                        color: 'rgba(255, 255, 255, 0.85)',
-                        fontSize: '0.875rem',
-                        marginTop: '0.375rem',
-                        fontWeight: '500'
-                    }}>
-                        {phoneNumber}
+                <div
+                    style={{
+                        background: isThemed
+                            ? `linear-gradient(135deg, ${accentColor}26 0%, ${(theme.secondaryAccent || accentColor)}14 100%)`
+                            : 'linear-gradient(135deg, rgba(99, 102, 241, 0.24) 0%, rgba(139, 92, 246, 0.18) 100%)',
+                        padding: '1.05rem 1.15rem 0.95rem',
+                        textAlign: 'center',
+                        borderBottom: `1.5px dashed ${borderColor}`,
+                    }}
+                >
+                    <p
+                        style={{
+                            color: accentColor,
+                            fontSize: '0.68rem',
+                            fontWeight: 800,
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.09em',
+                            margin: '0 0 0.3rem',
+                        }}
+                    >
+                        {eventTitle}
                     </p>
-                )}
-            </div>
+                    <h4
+                        style={{
+                            color: primaryText,
+                            fontFamily: isThemed ? theme.headlineFont : 'inherit',
+                            fontSize: '1.22rem',
+                            fontWeight: 800,
+                            margin: 0,
+                            lineHeight: 1.25,
+                        }}
+                    >
+                        {name}
+                    </h4>
+                    {phoneNumber && (
+                        <p
+                            style={{
+                                color: secondaryText,
+                                fontSize: '0.8rem',
+                                margin: '0.25rem 0 0',
+                                fontWeight: 500,
+                            }}
+                        >
+                            {phoneNumber}
+                        </p>
+                    )}
+                </div>
             )}
 
-            {/* QR Code */}
-            <div style={{
-                padding: minimal ? '1rem 0' : '2rem 1.5rem',
-                background: minimal ? 'transparent' : 'var(--bg-secondary)',
-                display: 'flex',
-                justifyContent: 'center'
-            }}>
-                <div style={{
-                    padding: '1rem',
-                    background: 'white',
-                    borderRadius: 'var(--radius-lg)',
-                    boxShadow: minimal ? 'none' : '0 2px 8px rgba(0, 0, 0, 0.06)',
-                    border: minimal ? 'none' : '1px solid var(--border)'
-                }}>
+            {/* QR Tile */}
+            <div
+                style={{
+                    padding: minimal ? '1rem 0' : '1.25rem 1.15rem 1rem',
+                    display: 'flex',
+                    justifyContent: 'center',
+                }}
+            >
+                <div
+                    style={{
+                        padding: '0.65rem',
+                        background: '#ffffff',
+                        borderRadius: 16,
+                        boxShadow: minimal ? 'none' : '0 8px 22px rgba(0, 0, 0, 0.16)',
+                        border: '1px solid rgba(15, 23, 42, 0.08)',
+                        lineHeight: 0,
+                    }}
+                >
                     <QRCodeCanvas
                         value={JSON.stringify(payload)}
-                        size={minimal ? 220 : 180}
+                        size={minimal ? 220 : 164}
+                        fgColor="#0f172a"
+                        bgColor="#ffffff"
                         level="M"
                         includeMargin={true}
                     />
                 </div>
             </div>
 
-            {/* Actions */}
+            {/* Pass Actions */}
             {!minimal && (
-            <div style={{ padding: '1.25rem' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-                    <button
-                        onClick={handleDownload}
-                        className="btn btn-secondary"
-                        style={{
-                            padding: '0.75rem',
-                            fontSize: '0.875rem',
-                            justifyContent: 'center'
-                        }}
-                    >
-                        <Download size={16} /> Save
-                    </button>
-                    <button
-                        onClick={shareQR}
-                        disabled={sharing}
-                        className="btn btn-primary"
-                        style={{
-                            padding: '0.75rem',
-                            fontSize: '0.875rem',
-                            justifyContent: 'center'
-                        }}
-                    >
-                        {sharing ? 'Sharing...' : (
-                            <>
-                                <Share2 size={16} /> Share
-                            </>
-                        )}
-                    </button>
-                </div>
+                <div style={{ padding: '0 1.15rem 1.1rem' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem' }}>
+                        <button
+                            type="button"
+                            onClick={handleDownload}
+                            style={{
+                                minHeight: 42,
+                                padding: '0.55rem 0.75rem',
+                                borderRadius: 12,
+                                border: `1px solid ${borderColor}`,
+                                background: isThemed
+                                    ? theme.isLight
+                                        ? 'rgba(15, 23, 42, 0.05)'
+                                        : 'rgba(255, 255, 255, 0.08)'
+                                    : 'rgba(255, 255, 255, 0.08)',
+                                color: primaryText,
+                                fontSize: '0.83rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.4rem',
+                            }}
+                        >
+                            <Download size={15} /> Save Pass
+                        </button>
+                        <button
+                            type="button"
+                            onClick={shareQR}
+                            disabled={sharing}
+                            style={{
+                                minHeight: 42,
+                                padding: '0.55rem 0.75rem',
+                                borderRadius: 12,
+                                border: 'none',
+                                background: isThemed
+                                    ? theme.buttonBg
+                                    : 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+                                color: isThemed ? theme.buttonText : '#ffffff',
+                                fontSize: '0.83rem',
+                                fontWeight: 800,
+                                cursor: sharing ? 'wait' : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.4rem',
+                            }}
+                        >
+                            {sharing ? (
+                                'Sharing...'
+                            ) : (
+                                <>
+                                    <Share2 size={15} /> Share Pass
+                                </>
+                            )}
+                        </button>
+                    </div>
 
-                {/* Help Text */}
-                <p style={{
-                    fontSize: '0.75rem',
-                    color: 'var(--text-tertiary)',
-                    textAlign: 'center',
-                    marginTop: '1rem',
-                    lineHeight: '1.4'
-                }}>
-                    Scan this code at the event to check in
-                </p>
-            </div>
+                    <p
+                        style={{
+                            fontSize: '0.74rem',
+                            color: secondaryText,
+                            opacity: 0.85,
+                            textAlign: 'center',
+                            margin: '0.75rem 0 0',
+                            lineHeight: 1.4,
+                        }}
+                    >
+                        Present this pass at the entrance for quick check-in
+                    </p>
+                </div>
             )}
         </div>
     );
