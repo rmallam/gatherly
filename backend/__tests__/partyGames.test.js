@@ -412,4 +412,85 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
         expect(disabledClaim.status).toBe(400);
         expect(disabledClaim.body.code).toBe('PRIZE_DISABLED');
     });
+
+    it('pauses (instead of closing) an unfinished Tambola game when switching to Trivia Quiz and resumes all tickets & called numbers in 1 tap', async () => {
+        // 1. Start a Tambola round (explicitly replacing the previous test's Tambola round)
+        const startTambola = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({
+                gameType: 'tambola',
+                config: { replacePausedOfSameType: true },
+            });
+        expect(startTambola.status).toBe(201);
+        const tambolaId = startTambola.body.game.id;
+
+        // 2. Guest joins Tambola, gets a ticket, marks a number, and Host draws 3 numbers
+        const rsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Meera Nair', response: 'going' });
+        const { id: meeraId } = rsvp.body.guest;
+        const meeraToken = rsvp.body.guestToken;
+
+        const joinTambola = await request(app)
+            .post(`/api/public/events/${eventId}/games/${tambolaId}/join`)
+            .send({ guestId: meeraId, guestToken: meeraToken });
+        const originalTicket = joinTambola.body.game.myPlayer.ticket;
+        const firstNumOnTicket = originalTicket[0].find((n) => n !== null);
+
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${tambolaId}/mark`)
+            .send({ guestId: meeraId, guestToken: meeraToken, number: firstNumOnTicket });
+
+        let calledBeforeSwitch = [];
+        for (let i = 0; i < 3; i += 1) {
+            const d = await request(app)
+                .post(`/api/events/${eventId}/games/${tambolaId}/action`)
+                .set('Authorization', `Bearer ${hostToken}`)
+                .send({ action: 'draw_number' });
+            calledBeforeSwitch = d.body.game.state.calledNumbers;
+        }
+        expect(calledBeforeSwitch).toHaveLength(3);
+
+        // 3. Host switches to Trivia Quiz WITHOUT finishing Tambola -> Tambola MUST stay 'paused' (NOT 'finished'!)
+        const startQuiz = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({
+                gameType: 'trivia',
+                config: { packId: 'kids_family_party', replacePausedOfSameType: true },
+            });
+        expect(startQuiz.status).toBe(201);
+        const quizId = startQuiz.body.game.id;
+
+        const duringQuizSnap = await request(app)
+            .get(`/api/public/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`);
+        const pausedTambola = duringQuizSnap.body.games.find((g) => g.id === tambolaId);
+        const liveQuiz = duringQuizSnap.body.games.find((g) => g.id === quizId);
+        expect(pausedTambola.status).toBe('paused');
+        expect(pausedTambola.state.isPaused).toBe(true);
+        expect(pausedTambola.state.calledNumbers).toEqual(calledBeforeSwitch);
+        expect(liveQuiz.status).toBe('live');
+
+        // 4. Host clicks Resume on the paused Tambola game -> Trivia auto-pauses and Tambola resumes with Meera's exact ticket & marks intact!
+        const resumeTambola = await request(app)
+            .post(`/api/events/${eventId}/games/${tambolaId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'resume_game' });
+        expect(resumeTambola.status).toBe(200);
+        expect(resumeTambola.body.game.status).toBe('live');
+        expect(resumeTambola.body.game.state.isPaused).toBe(false);
+        expect(resumeTambola.body.game.state.calledNumbers).toEqual(calledBeforeSwitch);
+
+        const meeraAfterResume = await request(app)
+            .get(`/api/public/events/${eventId}/games?guestId=${meeraId}`)
+            .set('x-guest-token', meeraToken);
+        const resumedGuestGame = meeraAfterResume.body.games.find((g) => g.id === tambolaId);
+        const autoPausedQuiz = meeraAfterResume.body.games.find((g) => g.id === quizId);
+        expect(meeraAfterResume.body.activeGameId).toBe(tambolaId);
+        expect(resumedGuestGame.myPlayer.ticket).toEqual(originalTicket);
+        expect(resumedGuestGame.myPlayer.marked).toContain(firstNumOnTicket);
+        expect(autoPausedQuiz.status).toBe('paused');
+    });
 });

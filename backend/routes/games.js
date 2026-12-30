@@ -497,9 +497,35 @@ async function broadcastGamesSnapshot(eventId) {
 // ============================================================================
 // ANTI-CHEAT PUBLIC SANITIZER (Strips unrevealed Trivia answers & private tickets)
 // ============================================================================
+function isGameNaturallyComplete(gameRow) {
+    const state = gameRow?.state || {};
+    if (gameRow?.game_type === 'tambola') {
+        const calledLen = Array.isArray(state.calledNumbers) ? state.calledNumbers.length : 0;
+        const enabled = Array.isArray(state.enabledPrizes) ? state.enabledPrizes : [];
+        const prizes = state.prizes || {};
+        const allPrizesWon = enabled.length > 0 && enabled.every((k) => Boolean(prizes[k]));
+        return calledLen >= 90 || allPrizesWon;
+    }
+    if (gameRow?.game_type === 'trivia') {
+        const questions = Array.isArray(state.questions) ? state.questions : [];
+        const qIdx = Number.isInteger(state.currentQuestionIndex) ? state.currentQuestionIndex : -1;
+        return (
+            questions.length > 0 &&
+            qIdx >= questions.length - 1 &&
+            state.questionStatus === 'revealed'
+        );
+    }
+    if (gameRow?.game_type === 'wheel') {
+        const segments = Array.isArray(state.segments) ? state.segments : [];
+        return segments.length === 0;
+    }
+    return false;
+}
+
 function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verifiedGuestId = null } = {}) {
     const state = gameRow.state || {};
     let safeState = { ...state };
+    const effectivePaused = Boolean(state.isPaused) || gameRow.status === 'paused';
 
     if (gameRow.game_type === 'tambola') {
         const lastNumber =
@@ -510,7 +536,7 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
             calledNumbers: Array.isArray(state.calledNumbers) ? state.calledNumbers : [],
             lastNumber,
             lastCallout: lastNumber ? getTambolaCallout(lastNumber) : null,
-            isPaused: Boolean(state.isPaused),
+            isPaused: effectivePaused,
             pauseReason: state.pauseReason || null,
             activeAnnouncement: state.activeAnnouncement || null,
             prizes: state.prizes || {},
@@ -544,6 +570,8 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
             questionStatus,
             questionOpenedAt: state.questionOpenedAt || null,
             totalQuestions: rawQuestions.length,
+            isPaused: effectivePaused,
+            pauseReason: state.pauseReason || null,
             questions: isHost
                 ? safeQuestions
                 : currentIndex >= 0 && currentIndex < safeQuestions.length
@@ -561,6 +589,8 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
             segments: Array.isArray(state.segments) ? state.segments : [],
             lastSpin: state.lastSpin || null,
             spinHistory: Array.isArray(state.spinHistory) ? state.spinHistory.slice(0, 15) : [],
+            isPaused: effectivePaused,
+            pauseReason: state.pauseReason || null,
         };
     }
 
@@ -607,7 +637,13 @@ async function buildEventGamesPayload(eventId, { isHost = false, verifiedGuestId
         `SELECT * FROM event_party_games
          WHERE event_id = $1
          ORDER BY
-            CASE status WHEN 'live' THEN 0 WHEN 'lobby' THEN 1 ELSE 2 END,
+            CASE status
+                WHEN 'live' THEN 0
+                WHEN 'lobby' THEN 1
+                WHEN 'paused' THEN 2
+                ELSE 3
+            END,
+            updated_at DESC,
             created_at DESC
          LIMIT 20`,
         [eventId]
@@ -630,7 +666,10 @@ async function buildEventGamesPayload(eventId, { isHost = false, verifiedGuestId
     const games = gamesRes.rows.map((g) =>
         sanitizeGameForViewer(g, playersByGame.get(g.id) || [], { isHost, verifiedGuestId })
     );
-    const active = games.find((g) => g.status === 'live' || g.status === 'lobby') || games[0] || null;
+    const active =
+        games.find((g) => g.status === 'live' || g.status === 'lobby') ||
+        (!isHost ? games.find((g) => g.status === 'paused') : null) ||
+        null;
     return {
         games,
         activeGameId: active ? active.id : null,
@@ -843,22 +882,52 @@ router.post('/events/:eventId/games', authMiddleware, async (req, res) => {
             return res.status(400).json({ error: 'Invalid gameType. Choose tambola, trivia, or wheel.' });
         }
 
-        // Tally any open Trivia question on older live games before auto-finishing them
-        const prevLiveRes = await query(
-            `SELECT * FROM event_party_games WHERE event_id = $1 AND status IN ('lobby', 'live')`,
+        // Preserve unfinished games as 'paused' when switching to another game (e.g. Tambola -> Quiz),
+        // unless the older game already completed naturally or replacePausedOfSameType was requested!
+        const replaceSameType = Boolean(config.replacePausedOfSameType);
+        const prevActiveRes = await query(
+            `SELECT * FROM event_party_games
+             WHERE event_id = $1 AND status IN ('lobby', 'live', 'paused')`,
             [eventId]
         );
-        for (const oldGame of prevLiveRes.rows) {
-            if (oldGame.game_type === 'trivia' && oldGame.state?.questionStatus === 'open') {
-                await tallyTriviaQuestionScores(oldGame.id, oldGame.state);
+        for (const oldGame of prevActiveRes.rows) {
+            const shouldFinish =
+                isGameNaturallyComplete(oldGame) ||
+                (replaceSameType && oldGame.game_type === gameType);
+
+            if (shouldFinish) {
+                if (oldGame.game_type === 'trivia' && oldGame.state?.questionStatus === 'open') {
+                    await tallyTriviaQuestionScores(oldGame.id, oldGame.state);
+                }
+                if (oldGame.status !== 'finished') {
+                    const finishedState = {
+                        ...(oldGame.state || {}),
+                        isPaused: false,
+                        pauseReason: null,
+                    };
+                    await query(
+                        `UPDATE event_party_games
+                         SET status = 'finished', state = $1, updated_at = CURRENT_TIMESTAMP
+                         WHERE id = $2`,
+                        [JSON.stringify(finishedState), oldGame.id]
+                    );
+                }
+            } else if (oldGame.status === 'live' || oldGame.status === 'lobby') {
+                const pausedState = {
+                    ...(oldGame.state || {}),
+                    isPaused: true,
+                    pauseReason:
+                        'Paused while playing another game — all tickets & scores are saved!',
+                    activeAnnouncement: null,
+                };
+                await query(
+                    `UPDATE event_party_games
+                     SET status = 'paused', state = $1, updated_at = CURRENT_TIMESTAMP
+                     WHERE id = $2`,
+                    [JSON.stringify(pausedState), oldGame.id]
+                );
             }
         }
-        await query(
-            `UPDATE event_party_games
-             SET status = 'finished', updated_at = CURRENT_TIMESTAMP
-             WHERE event_id = $1 AND status IN ('lobby', 'live')`,
-            [eventId]
-        );
 
         let defaultTitle = 'Live Party Game';
         let initialState = {};
@@ -1017,15 +1086,60 @@ router.post('/events/:eventId/games/:gameId/action', authMiddleware, async (req,
                     state.questionStatus = 'revealed';
                 }
                 state.isPaused = false;
+                state.pauseReason = null;
+                state.activeAnnouncement = null;
                 nextStatus = 'finished';
+            } else if (action === 'shelve_game') {
+                if (game.status === 'finished') {
+                    return { status: 400, body: { error: 'This game round has already finished.' } };
+                }
+                nextStatus = 'paused';
+                state.isPaused = true;
+                state.pauseReason =
+                    sanitizeText(req.body?.reason, 120) ||
+                    'Game paused by Host — all tickets & scores are saved';
+                state.activeAnnouncement = null;
             } else if (action === 'pause_game') {
                 state.isPaused = true;
                 state.pauseReason =
                     sanitizeText(req.body?.reason, 120) || 'Game paused by Host for discussion';
             } else if (action === 'resume_game') {
+                if (game.status === 'finished') {
+                    return { status: 400, body: { error: 'This game round has already finished.' } };
+                }
+                // Pause any OTHER currently live/lobby games on this event so we switch back cleanly without losing them!
+                const otherLiveRes = await client.query(
+                    `SELECT * FROM event_party_games
+                     WHERE event_id = $1 AND id <> $2 AND status IN ('lobby', 'live')
+                     FOR UPDATE`,
+                    [eventId, gameId]
+                );
+                for (const other of otherLiveRes.rows) {
+                    const otherNextStatus = isGameNaturallyComplete(other) ? 'finished' : 'paused';
+                    const otherState = {
+                        ...(other.state || {}),
+                        isPaused: otherNextStatus === 'paused',
+                        pauseReason:
+                            otherNextStatus === 'paused'
+                                ? 'Paused while playing another game — ready to resume anytime!'
+                                : null,
+                        activeAnnouncement: null,
+                    };
+                    await client.query(
+                        `UPDATE event_party_games
+                         SET status = $1, state = $2, updated_at = CURRENT_TIMESTAMP
+                         WHERE id = $3`,
+                        [otherNextStatus, JSON.stringify(otherState), other.id]
+                    );
+                }
+
+                nextStatus = 'live';
                 state.isPaused = false;
                 state.pauseReason = null;
                 state.activeAnnouncement = null;
+                if (game.game_type === 'trivia' && state.questionStatus === 'open') {
+                    state.questionOpenedAt = Date.now();
+                }
             } else if (game.game_type === 'tambola' && action === 'draw_number') {
                 if (nextStatus === 'finished') {
                     return {
@@ -1352,6 +1466,15 @@ router.post(
                     return { status: 404, body: { error: 'Game not found' } };
                 }
                 const game = gameRes.rows[0];
+                if (game.status === 'paused') {
+                    return {
+                        status: 400,
+                        body: {
+                            error: 'This Tambola round is currently paused while another game is active. Ask the host to resume Tambola to claim!',
+                            code: 'GAME_PAUSED',
+                        },
+                    };
+                }
                 if (game.game_type !== 'tambola' || game.status !== 'live') {
                     return { status: 400, body: { error: 'Tambola game is not currently live.' } };
                 }

@@ -147,6 +147,7 @@ function speakAnnouncement(text, enabled) {
 const PartyGamesArena = ({
     event,
     mode = 'guest',
+    isTabVisible = true,
     guest = null,
     guestToken = null,
     theme = null,
@@ -198,18 +199,21 @@ const PartyGamesArena = ({
     const primaryText = theme?.textPrimary || '#f8fafc';
     const secondaryText = theme?.textSecondary || '#94a3b8';
 
-    const activeGame =
-        games.find((g) => g.id === activeGameId) ||
-        games.find((g) => g.status === 'live' || g.status === 'lobby') ||
-        (!isHost
-            ? games.find(
-                  (g) =>
-                      g.status === 'finished' &&
-                      g.updatedAt &&
-                      Date.now() - new Date(g.updatedAt).getTime() < 20 * 60 * 1000
-              )
-            : null) ||
-        null;
+    const liveGame = games.find((g) => g.status === 'live' || g.status === 'lobby') || null;
+    const pausedGames = games.filter((g) => g.status === 'paused');
+
+    const activeGame = isHost
+        ? liveGame
+        : games.find((g) => g.id === activeGameId && g.status !== 'finished') ||
+          liveGame ||
+          pausedGames[0] ||
+          games.find(
+              (g) =>
+                  g.status === 'finished' &&
+                  g.updatedAt &&
+                  Date.now() - new Date(g.updatedAt).getTime() < 20 * 60 * 1000
+          ) ||
+          null;
 
     const getRequestHeaders = (json = false) => {
         const headers = json ? { 'Content-Type': 'application/json' } : {};
@@ -496,6 +500,75 @@ const PartyGamesArena = ({
         return () => clearTimeout(timer);
     }, [isHost, autoCall, busyAction, activeGame?.id, activeGame?.status, activeGame?.state?.isPaused, calledCount]);
 
+    const handleHostAction = async (action, targetGameId = activeGame?.id, extraBody = {}) => {
+        if (!targetGameId) return;
+        setBusyAction(true);
+        setErrorMsg('');
+        try {
+            if (
+                action === 'finish' ||
+                action === 'delete' ||
+                action === 'shelve_game' ||
+                action === 'pause_game'
+            ) {
+                setAutoCall(false);
+            }
+            const res = await fetch(
+                `${API_URL}/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(targetGameId)}/action`,
+                {
+                    method: 'POST',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ action, ...extraBody }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Action failed');
+            // Speak immediately from tap response on draw_number so mobile audio policies never mute it!
+            if (
+                action === 'draw_number' &&
+                data.game?.state?.lastNumber &&
+                isHost &&
+                voiceEnabled
+            ) {
+                const numKey = `${data.game.id}:${data.game.state.lastNumber}`;
+                if (lastSpokenNumberRef.current !== numKey) {
+                    lastSpokenNumberRef.current = numKey;
+                    speakAnnouncement(
+                        data.game.state.lastCallout || `Number ${data.game.state.lastNumber}`,
+                        true
+                    );
+                }
+            }
+            if (action === 'shelve_game' && data.game) {
+                setBannerMsg(
+                    `⏸️ Paused & saved ${data.game.title}! All tickets and scores are intact — switch to another game or tap Resume anytime.`
+                );
+            } else if (action === 'resume_game' && data.game) {
+                setLauncherTab(data.game.gameType);
+                setBannerMsg(
+                    `▶️ Resumed ${data.game.title}! All tickets & scores are right where you left off.`
+                );
+            }
+            await fetchGamesSnapshot();
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    // Auto-pause auto-caller (and pause live Tambola) if Host navigates away from the Games tab in EventDetailsTabs
+    useEffect(() => {
+        if (!isHost || isTabVisible) return;
+        setAutoCall(false);
+        if (liveGame?.gameType === 'tambola' && !liveGame?.state?.isPaused) {
+            handleHostAction('pause_game', liveGame.id, {
+                reason: 'Paused while host switched tabs — ready to resume!',
+            });
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isHost, isTabVisible]);
+
     // Keep pre-party public invitations completely clean when no game has been started yet,
     // while keeping recently finished games visible for 20 minutes so guests see the Winner Podium!
     const recentlyFinished =
@@ -506,6 +579,7 @@ const PartyGamesArena = ({
         activeGame &&
             (activeGame.status === 'live' ||
                 activeGame.status === 'lobby' ||
+                activeGame.status === 'paused' ||
                 recentlyFinished ||
                 activeGame.myPlayer)
     );
@@ -554,17 +628,47 @@ const PartyGamesArena = ({
         }
     };
 
+    const handleSwitchLauncherTab = (nextTab) => {
+        setLauncherTab(nextTab);
+        if (isHost && liveGame && liveGame.gameType !== nextTab) {
+            setAutoCall(false);
+            if (liveGame.gameType === 'tambola' && !liveGame.state?.isPaused) {
+                handleHostAction('pause_game', liveGame.id, {
+                    reason: 'Paused while host checks another game — ready to resume!',
+                });
+            }
+        }
+    };
+
     const handleLaunchGame = async (gameType) => {
+        const existingSameType = games.find(
+            (g) =>
+                g.gameType === gameType &&
+                (g.status === 'paused' || g.status === 'live' || g.status === 'lobby')
+        );
+        if (existingSameType && typeof window !== 'undefined') {
+            const ok = window.confirm(
+                `You already have an unfinished "${existingSameType.title}" round in progress.\n\nStart a brand-new round and close the unfinished one? (Tap Cancel to keep or resume your unfinished game instead.)`
+            );
+            if (!ok) return;
+        }
+
+        const previousDifferentLive =
+            liveGame && liveGame.gameType !== gameType ? liveGame : null;
+
         setBusyAction(true);
         setErrorMsg('');
         setBannerMsg('');
         setAutoCall(false);
         try {
-            let config = {};
+            let config = {
+                ...(existingSameType ? { replacePausedOfSameType: true } : {}),
+            };
             if (gameType === 'tambola') {
-                config = { enabledPrizes: selectedPrizes };
+                config = { ...config, enabledPrizes: selectedPrizes };
             } else if (gameType === 'trivia') {
                 config = {
+                    ...config,
                     packId: selectedPackId,
                     questions: triviaQuestions,
                 };
@@ -574,6 +678,7 @@ const PartyGamesArena = ({
                     .map((s) => s.trim())
                     .filter(Boolean);
                 config = {
+                    ...config,
                     wheelMode,
                     removeWinnerOnSpin,
                     ...(customLines.length >= 2 ? { segments: customLines } : {}),
@@ -588,49 +693,11 @@ const PartyGamesArena = ({
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Could not launch game');
             await fetchGamesSnapshot();
-            setBannerMsg('🎲 Game is LIVE! Guests can play right now from your invite link.');
-        } catch (err) {
-            setErrorMsg(err.message);
-        } finally {
-            setBusyAction(false);
-        }
-    };
-
-    const handleHostAction = async (action) => {
-        if (!activeGame) return;
-        setBusyAction(true);
-        setErrorMsg('');
-        try {
-            if (action === 'finish' || action === 'delete') {
-                setAutoCall(false);
-            }
-            const res = await fetch(
-                `${API_URL}/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/action`,
-                {
-                    method: 'POST',
-                    headers: getRequestHeaders(true),
-                    body: JSON.stringify({ action }),
-                }
+            setBannerMsg(
+                previousDifferentLive
+                    ? `⏸️ Paused & saved "${previousDifferentLive.title}" — "${data.game?.title || 'New game'}" is now LIVE! You can resume ${previousDifferentLive.title} anytime.`
+                    : '🎲 Game is LIVE! Guests can play right now from your invite link.'
             );
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'Action failed');
-            // Speak immediately from tap response on draw_number so mobile audio policies never mute it!
-            if (
-                action === 'draw_number' &&
-                data.game?.state?.lastNumber &&
-                isHost &&
-                voiceEnabled
-            ) {
-                const numKey = `${data.game.id}:${data.game.state.lastNumber}`;
-                if (lastSpokenNumberRef.current !== numKey) {
-                    lastSpokenNumberRef.current = numKey;
-                    speakAnnouncement(
-                        data.game.state.lastCallout || `Number ${data.game.state.lastNumber}`,
-                        true
-                    );
-                }
-            }
-            await fetchGamesSnapshot();
         } catch (err) {
             setErrorMsg(err.message);
         } finally {
@@ -1153,6 +1220,113 @@ const PartyGamesArena = ({
                     }}
                 >
                     {errorMsg}
+                </div>
+            )}
+
+            {/* ================================================================ */}
+            {/* HOST UNFINISHED / PAUSED GAMES SHELF (1-Tap Resume!)             */}
+            {/* ================================================================ */}
+            {isHost && pausedGames.length > 0 && (
+                <div
+                    style={{
+                        padding: '0.85rem 0.95rem',
+                        borderRadius: 15,
+                        background: 'rgba(245, 158, 11, 0.12)',
+                        border: '1.5px solid rgba(245, 158, 11, 0.45)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.6rem',
+                    }}
+                >
+                    <div
+                        style={{
+                            fontSize: '0.76rem',
+                            fontWeight: 900,
+                            letterSpacing: '0.06em',
+                            textTransform: 'uppercase',
+                            color: '#fcd34d',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                        }}
+                    >
+                        <Pause size={14} /> Unfinished Games Paused ({pausedGames.length}) — Tickets &amp; Scores Saved
+                    </div>
+
+                    {pausedGames.map((pg) => {
+                        const progressText =
+                            pg.gameType === 'tambola'
+                                ? `${pg.state?.calledNumbers?.length || 0}/90 called • ${pg.playerCount || 0} tickets saved`
+                                : pg.gameType === 'trivia'
+                                  ? `Q${Math.min((pg.state?.currentQuestionIndex ?? 0) + 1, pg.state?.totalQuestions || 1)}/${pg.state?.totalQuestions || 0} • ${pg.playerCount || 0} players`
+                                  : `${pg.state?.segments?.length || 0} wheel slices`;
+                        return (
+                            <div
+                                key={pg.id}
+                                style={{
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    flexWrap: 'wrap',
+                                    gap: '0.55rem',
+                                    padding: '0.6rem 0.75rem',
+                                    borderRadius: 12,
+                                    background: 'rgba(15, 23, 42, 0.65)',
+                                    border: '1px solid rgba(255,255,255,0.1)',
+                                }}
+                            >
+                                <div>
+                                    <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#f8fafc' }}>
+                                        {pg.title}
+                                    </div>
+                                    <div style={{ fontSize: '0.75rem', color: '#cbd5e1' }}>
+                                        ⏸️ {progressText}
+                                    </div>
+                                </div>
+                                <div style={{ display: 'flex', gap: '0.45rem', flexShrink: 0 }}>
+                                    <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handleHostAction('resume_game', pg.id)}
+                                        style={{
+                                            minHeight: 36,
+                                            padding: '0 0.85rem',
+                                            borderRadius: 9,
+                                            border: 'none',
+                                            background: 'linear-gradient(135deg, #10b981, #059669)',
+                                            color: '#ffffff',
+                                            fontSize: '0.78rem',
+                                            fontWeight: 800,
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: 5,
+                                        }}
+                                    >
+                                        <Play size={13} /> Resume Game
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handleHostAction('finish', pg.id)}
+                                        style={{
+                                            minHeight: 36,
+                                            padding: '0 0.65rem',
+                                            borderRadius: 9,
+                                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                                            background: 'rgba(239, 68, 68, 0.12)',
+                                            color: '#fca5a5',
+                                            fontSize: '0.75rem',
+                                            fontWeight: 700,
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        End
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                    })}
                 </div>
             )}
 
@@ -1833,6 +2007,27 @@ const PartyGamesArena = ({
                         </>
                     )}
 
+                    {/* Guest Paused Notice for Trivia / Wheel when Host temporarily paused the round */}
+                    {!isHost &&
+                        activeGame.gameType !== 'tambola' &&
+                        (activeGame.status === 'paused' || activeGame.state?.isPaused) && (
+                            <div
+                                role="status"
+                                style={{
+                                    padding: '0.7rem 0.9rem',
+                                    borderRadius: 12,
+                                    background: 'rgba(245, 158, 11, 0.16)',
+                                    border: '1px solid rgba(245, 158, 11, 0.48)',
+                                    fontSize: '0.82rem',
+                                    fontWeight: 700,
+                                    color: primaryText,
+                                    textAlign: 'center',
+                                }}
+                            >
+                                ⏸️ {activeGame.state?.pauseReason || 'Game paused by Host — your score & progress are saved!'}
+                            </div>
+                        )}
+
                     {/* ---------------- 2. LIVE PARTY TRIVIA ---------------- */}
                     {activeGame.gameType === 'trivia' && (() => {
                         const qIdx = activeGame.state?.currentQuestionIndex ?? 0;
@@ -2184,9 +2379,31 @@ const PartyGamesArena = ({
                         </div>
                     )}
 
-                    {/* Host End Round Control */}
+                    {/* Host Pause-to-Switch & End Round Controls */}
                     {isHost && (
-                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            <button
+                                type="button"
+                                disabled={busyAction}
+                                onClick={() => handleHostAction('shelve_game')}
+                                style={{
+                                    minHeight: 36,
+                                    padding: '0.35rem 0.75rem',
+                                    borderRadius: 9,
+                                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                                    background: 'rgba(245, 158, 11, 0.15)',
+                                    color: '#fde68a',
+                                    fontSize: '0.76rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 5,
+                                }}
+                            >
+                                <Pause size={13} /> Pause &amp; Switch Game
+                            </button>
+
                             <button
                                 type="button"
                                 disabled={busyAction}
@@ -2250,20 +2467,41 @@ const PartyGamesArena = ({
                             { id: 'tambola', label: '🎟️ Tambola ($0)' },
                             { id: 'trivia', label: '🧠 Trivia Quiz' },
                             { id: 'wheel', label: '🎡 Lucky Wheel ($0)' },
-                        ].map((t) => (
-                            <button
-                                key={t.id}
-                                id={`${uid}-tab-${t.id}`}
-                                type="button"
-                                role="tab"
-                                aria-selected={launcherTab === t.id}
-                                className="party-games-tab"
-                                onClick={() => setLauncherTab(t.id)}
-                            >
-                                {t.label}
-                            </button>
-                        ))}
+                        ].map((t) => {
+                            const hasPaused = pausedGames.some((pg) => pg.gameType === t.id);
+                            return (
+                                <button
+                                    key={t.id}
+                                    id={`${uid}-tab-${t.id}`}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={launcherTab === t.id}
+                                    className="party-games-tab"
+                                    onClick={() => handleSwitchLauncherTab(t.id)}
+                                >
+                                    {t.label}
+                                    {hasPaused ? ' ⏸️' : ''}
+                                </button>
+                            );
+                        })}
                     </div>
+
+                    {liveGame && liveGame.gameType !== launcherTab && (
+                        <div
+                            style={{
+                                marginBottom: '0.6rem',
+                                padding: '0.55rem 0.75rem',
+                                borderRadius: 10,
+                                background: 'rgba(16, 185, 129, 0.12)',
+                                border: '1px solid rgba(16, 185, 129, 0.35)',
+                                color: '#a7f3d0',
+                                fontSize: '0.77rem',
+                                fontWeight: 700,
+                            }}
+                        >
+                            💡 Starting a game here will keep your unfinished <strong>{liveGame.title}</strong> paused &amp; saved so you can resume all tickets anytime!
+                        </div>
+                    )}
 
                     {/* Panel 1: Tambola Setup */}
                     <div
@@ -2272,6 +2510,28 @@ const PartyGamesArena = ({
                         hidden={launcherTab !== 'tambola'}
                     >
                         <div className="party-games-panel-inner">
+                            {pausedGames
+                                .filter((pg) => pg.gameType === 'tambola')
+                                .map((pg) => (
+                                    <button
+                                        key={pg.id}
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handleHostAction('resume_game', pg.id)}
+                                        style={{
+                                            minHeight: 46,
+                                            borderRadius: 12,
+                                            border: 'none',
+                                            background: 'linear-gradient(135deg, #10b981, #059669)',
+                                            color: '#ffffff',
+                                            fontWeight: 900,
+                                            fontSize: '0.88rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        ▶️ Resume Unfinished Tambola ({pg.state?.calledNumbers?.length || 0}/90 called • {pg.playerCount || 0} tickets)
+                                    </button>
+                                ))}
                             <div style={{ fontSize: '0.83rem', color: '#cbd5e1', lineHeight: 1.45 }}>
                                 Every guest gets an authentic <strong>3×9 Indian Tambola ticket</strong> on their phone. Prizes are auto-verified instantly — zero paper, pens, or bogey disputes!
                             </div>
@@ -2339,6 +2599,28 @@ const PartyGamesArena = ({
                         hidden={launcherTab !== 'trivia'}
                     >
                         <div className="party-games-panel-inner">
+                            {pausedGames
+                                .filter((pg) => pg.gameType === 'trivia')
+                                .map((pg) => (
+                                    <button
+                                        key={pg.id}
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handleHostAction('resume_game', pg.id)}
+                                        style={{
+                                            minHeight: 46,
+                                            borderRadius: 12,
+                                            border: 'none',
+                                            background: 'linear-gradient(135deg, #10b981, #059669)',
+                                            color: '#ffffff',
+                                            fontWeight: 900,
+                                            fontSize: '0.88rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        ▶️ Resume Unfinished Quiz (Q{Math.min((pg.state?.currentQuestionIndex ?? 0) + 1, pg.state?.totalQuestions || 1)}/{pg.state?.totalQuestions || 0} • {pg.playerCount || 0} players)
+                                    </button>
+                                ))}
                             <div>
                                 <label
                                     htmlFor={`${uid}-pack`}
@@ -2602,6 +2884,28 @@ const PartyGamesArena = ({
                         hidden={launcherTab !== 'wheel'}
                     >
                         <div className="party-games-panel-inner">
+                            {pausedGames
+                                .filter((pg) => pg.gameType === 'wheel')
+                                .map((pg) => (
+                                    <button
+                                        key={pg.id}
+                                        type="button"
+                                        disabled={busyAction}
+                                        onClick={() => handleHostAction('resume_game', pg.id)}
+                                        style={{
+                                            minHeight: 46,
+                                            borderRadius: 12,
+                                            border: 'none',
+                                            background: 'linear-gradient(135deg, #10b981, #059669)',
+                                            color: '#ffffff',
+                                            fontWeight: 900,
+                                            fontSize: '0.88rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        ▶️ Resume Unfinished Lucky Wheel ({pg.state?.segments?.length || 0} slices left)
+                                    </button>
+                                ))}
                             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                                 <button
                                     type="button"

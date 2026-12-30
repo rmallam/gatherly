@@ -37,9 +37,17 @@ const EventDetailsTabs = () => {
     const { getEvent, updateEvent, deleteEvent } = useApp();
     const event = getEvent(id);
     const [activeTab, setActiveTab] = useState('overview');
+    const [hasOpenedGames, setHasOpenedGames] = useState(false);
     const [showDeleteEventConfirm, setShowDeleteEventConfirm] = useState(false);
     const [showEditEventModal, setShowEditEventModal] = useState(false);
     const [tabsCollapsed, setTabsCollapsed] = useState(false);
+
+    const handleTabSelect = (nextTab) => {
+        if (nextTab === 'games') {
+            setHasOpenedGames(true);
+        }
+        setActiveTab(nextTab);
+    };
 
     useBackButton(() => setShowDeleteEventConfirm(false), showDeleteEventConfirm);
 
@@ -220,7 +228,7 @@ const EventDetailsTabs = () => {
                         {tabsCollapsed ? '▶' : '▼'} {tabsCollapsed ? 'Show Tabs' : 'Hide Tabs'}
                     </button>
                     {!tabsCollapsed && (
-                        <TabNavigation tabs={tabs} activeTab={activeTab} onTabChange={setActiveTab} />
+                        <TabNavigation tabs={tabs} activeTab={activeTab} onTabChange={handleTabSelect} />
                     )}
                 </div>
 
@@ -229,22 +237,27 @@ const EventDetailsTabs = () => {
                     {activeTab === 'overview' && (
                         <OverviewTab
                             event={event}
-                            onTabChange={setActiveTab}
+                            onTabChange={handleTabSelect}
                             onEditEvent={() => setShowEditEventModal(true)}
                         />
                     )}
                     {activeTab === 'guests' && <EventDetails />}
-                    {activeTab === 'games' && (
+                    {(activeTab === 'games' || hasOpenedGames) && (
                         <div
                             className="card"
                             style={{
+                                display: activeTab === 'games' ? 'block' : 'none',
                                 padding: '1.15rem',
                                 borderRadius: 16,
                                 background: 'var(--bg-card)',
                                 border: '1px solid var(--border)',
                             }}
                         >
-                            <PartyGamesArena event={event} mode="host" />
+                            <PartyGamesArena
+                                event={event}
+                                mode="host"
+                                isTabVisible={activeTab === 'games'}
+                            />
                         </div>
                     )}
                     {activeTab === 'photos' && (

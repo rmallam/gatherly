@@ -220,4 +220,87 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
 
         expect(await screen.findByText(/Aarav K\./i)).toBeInTheDocument();
     });
+
+    it('shows paused unfinished games on Host Console and resumes paused Tambola in 1 tap while Trivia is live', async () => {
+        const actionCalls = [];
+        global.fetch = vi.fn(async (url, opts) => {
+            if (String(url).includes('/games/catalog')) {
+                return {
+                    ok: true,
+                    json: async () => ({ tambolaPrizes: [], triviaPacks: [] }),
+                };
+            }
+            if (String(url).includes('/action') && opts?.method === 'POST') {
+                const body = JSON.parse(opts.body);
+                actionCalls.push({ url: String(url), action: body.action });
+                return {
+                    ok: true,
+                    json: async () => ({
+                        success: true,
+                        game: {
+                            id: 'tambola-paused-1',
+                            gameType: 'tambola',
+                            title: '🎟️ Live Party Tambola',
+                            status: 'live',
+                            state: { calledNumbers: [4, 19, 77], isPaused: false },
+                        },
+                    }),
+                };
+            }
+            return {
+                ok: true,
+                json: async () => ({
+                    activeGameId: 'trivia-live-1',
+                    games: [
+                        {
+                            id: 'trivia-live-1',
+                            gameType: 'trivia',
+                            title: '⚽ Soccer Mania',
+                            status: 'live',
+                            playerCount: 8,
+                            state: {
+                                currentQuestionIndex: 0,
+                                totalQuestions: 5,
+                                questionStatus: 'open',
+                                questions: [
+                                    {
+                                        question: 'Players on pitch?',
+                                        options: ['9', '10', '11', '12'],
+                                        correctIndex: 2,
+                                    },
+                                ],
+                            },
+                        },
+                        {
+                            id: 'tambola-paused-1',
+                            gameType: 'tambola',
+                            title: '🎟️ Live Party Tambola',
+                            status: 'paused',
+                            playerCount: 14,
+                            state: {
+                                calledNumbers: [4, 19, 77],
+                                isPaused: true,
+                                enabledPrizes: ['full_house'],
+                                prizes: {},
+                            },
+                        },
+                    ],
+                }),
+            };
+        });
+
+        render(<PartyGamesArena event={sampleEvent} mode="host" />);
+
+        expect(await screen.findByText(/Unfinished Games Paused/i)).toBeInTheDocument();
+        expect(screen.getByText(/3\/90 called • 14 tickets saved/i)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Resume Game/i }));
+
+        await waitFor(() =>
+            expect(actionCalls).toContainEqual({
+                url: expect.stringContaining('/games/tambola-paused-1/action'),
+                action: 'resume_game',
+            })
+        );
+    });
 });
