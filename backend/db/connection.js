@@ -82,6 +82,11 @@ export async function initializeDatabase() {
                     ALTER TABLE guests ADD COLUMN IF NOT EXISTS song_request VARCHAR(180);
                     ALTER TABLE guests ADD COLUMN IF NOT EXISTS bringing_item VARCHAR(180);
                     ALTER TABLE guests ADD COLUMN IF NOT EXISTS rsvp_updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS adults_count INTEGER;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS kids_count INTEGER DEFAULT 0;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS kids_ages JSONB DEFAULT '[]'::jsonb;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS veg_count INTEGER;
+                    ALTER TABLE guests ADD COLUMN IF NOT EXISTS non_veg_count INTEGER;
 
                     CREATE TABLE IF NOT EXISTS event_party_photos (
                         id UUID PRIMARY KEY,

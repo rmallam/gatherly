@@ -12,6 +12,7 @@ import { exportAllGuests, exportCheckedInGuests, downloadCSV } from '../utils/cs
 import { UserPlus, QrCode, Search, CheckCircle2, ArrowLeft, Users, Upload, Smartphone, Download, Share2, Plus, X, MessageCircle, Trash2, Wand2, Copy, Link2 } from 'lucide-react';
 import GenerateInviteModal from '../components/GenerateInviteModal';
 import { getGroupInviteUrl, getPersonalInviteUrl, buildCleanWhatsAppInviteText } from '../utils/inviteThemes';
+import { getGuestPartySplit } from '../utils/guestBreakdownUtils';
 import { shareInvitePosterAndLink } from '../utils/invitePosterShare';
 import CategoryTourWrapper from '../components/tours/CategoryTourWrapper';
 import { useBackButton } from '../hooks/useBackButton';
@@ -691,11 +692,69 @@ const EventDetails = () => {
                                                 🤔 Maybe
                                             </span>
                                         )}
-                                        {guest.dietary_restrictions && (
-                                            <span style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.375rem', background: 'rgba(16, 185, 129, 0.14)', color: '#34d399', fontWeight: 600 }}>
-                                                🥗 {guest.dietary_restrictions}
-                                            </span>
-                                        )}
+                                        {(() => {
+                                            const split = getGuestPartySplit(guest);
+                                            const ageText =
+                                                split.kidsAges.length > 0
+                                                    ? ` (${split.kidsAges.map((a) => `${a}y`).join(', ')})`
+                                                    : '';
+                                            return (
+                                                <>
+                                                    {split.kids > 0 && (
+                                                        <span
+                                                            style={{
+                                                                fontSize: '0.75rem',
+                                                                padding: '0.2rem 0.5rem',
+                                                                borderRadius: '0.375rem',
+                                                                background: 'rgba(244, 114, 182, 0.16)',
+                                                                color: '#f472b6',
+                                                                fontWeight: 700,
+                                                            }}
+                                                        >
+                                                            🧑 {split.adults}A • 🧒 {split.kids}K{ageText}
+                                                        </span>
+                                                    )}
+                                                    {split.hasFoodSplit && (
+                                                        <span
+                                                            style={{
+                                                                fontSize: '0.75rem',
+                                                                padding: '0.2rem 0.5rem',
+                                                                borderRadius: '0.375rem',
+                                                                background:
+                                                                    split.nonVeg > 0 && split.veg === 0
+                                                                        ? 'rgba(249, 115, 22, 0.15)'
+                                                                        : 'rgba(16, 185, 129, 0.14)',
+                                                                color:
+                                                                    split.nonVeg > 0 && split.veg === 0
+                                                                        ? '#fb923c'
+                                                                        : '#34d399',
+                                                                fontWeight: 700,
+                                                            }}
+                                                        >
+                                                            {split.veg > 0 && split.nonVeg > 0
+                                                                ? `🌿 ${split.veg} Veg • 🍗 ${split.nonVeg} Non-Veg`
+                                                                : split.veg > 0
+                                                                  ? `🌿 ${split.veg} Veg`
+                                                                  : `🍗 ${split.nonVeg} Non-Veg`}
+                                                        </span>
+                                                    )}
+                                                    {split.specialDiet && (
+                                                        <span
+                                                            style={{
+                                                                fontSize: '0.75rem',
+                                                                padding: '0.2rem 0.5rem',
+                                                                borderRadius: '0.375rem',
+                                                                background: 'rgba(245, 158, 11, 0.14)',
+                                                                color: '#fcd34d',
+                                                                fontWeight: 600,
+                                                            }}
+                                                        >
+                                                            🥗 {split.specialDiet}
+                                                        </span>
+                                                    )}
+                                                </>
+                                            );
+                                        })()}
                                         {guest.song_request && (
                                             <span style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.375rem', background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', fontWeight: 600 }}>
                                                 🎵 {guest.song_request}

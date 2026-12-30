@@ -514,4 +514,50 @@ describe('Magic AI Invites, Quota Guardrails, Sharp OG Poster & Open-Link Self-R
         expect(hostPhotosWhenDisabled.status).toBe(200);
         expect(hostPhotosWhenDisabled.body.photos).toHaveLength(1);
     });
+
+    it('persists Adults, Kids with Age Groups, and mixed Veg / Non-Veg food counts across RSVP and extras updates', async () => {
+        const familyRsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({
+                name: 'Deepak Kulkarni',
+                response: 'going',
+                adultsCount: 2,
+                kidsCount: 2,
+                kidsAges: ['0-4', '10-13'],
+                foodPreference: 'mixed',
+                vegCount: 1,
+                nonVegCount: 3,
+                dietaryRestrictions: '1 Veg, 3 Non-Veg • Nut Allergy',
+            });
+
+        expect(familyRsvp.status).toBe(200);
+        expect(familyRsvp.body.guest.expected_party_size).toBe(4);
+        expect(familyRsvp.body.guest.adults_count).toBe(2);
+        expect(familyRsvp.body.guest.kids_count).toBe(2);
+        expect(familyRsvp.body.guest.kids_ages).toEqual(['0-4', '10-13']);
+        expect(familyRsvp.body.guest.veg_count).toBe(1);
+        expect(familyRsvp.body.guest.non_veg_count).toBe(3);
+
+        // Returning guest updates kids count & switches to All Non-Veg via PATCH /extras
+        const gId = familyRsvp.body.guest.id;
+        const gTok = familyRsvp.body.guestToken;
+        const patchRes = await request(app)
+            .patch(`/api/public/events/${eventId}/guests/${gId}/extras`)
+            .set('x-guest-token', gTok)
+            .send({
+                adultsCount: 2,
+                kidsCount: 1,
+                kidsAges: ['5-9'],
+                foodPreference: 'non_veg',
+                vegCount: 0,
+                nonVegCount: 3,
+            });
+        expect(patchRes.status).toBe(200);
+        expect(patchRes.body.guest.expected_party_size).toBe(3);
+        expect(patchRes.body.guest.adults_count).toBe(2);
+        expect(patchRes.body.guest.kids_count).toBe(1);
+        expect(patchRes.body.guest.kids_ages).toEqual(['5-9']);
+        expect(patchRes.body.guest.veg_count).toBe(0);
+        expect(patchRes.body.guest.non_veg_count).toBe(3);
+    });
 });

@@ -8,6 +8,7 @@ import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
 import GenerateInviteModal from '../GenerateInviteModal';
 import EditEventModal from '../EditEventModal';
 import { getInviteTheme, getGroupInviteUrl, formatCleanVenueLine, parseLocalEventDate } from '../../utils/inviteThemes';
+import { computeEventHeadcountBreakdown } from '../../utils/guestBreakdownUtils';
 import { shareInvitePosterAndLink } from '../../utils/invitePosterShare';
 import CategoryTourWrapper from '../tours/CategoryTourWrapper';
 import { formatCurrency } from '../../utils/currencyUtils';
@@ -284,19 +285,11 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
     const declinedRSVP = guestList.filter(g => g.rsvp_status === 'declined' || g.rsvp === false).length;
 
     const activeGuests = guestList.filter(g => g.rsvp_status !== 'declined' && g.rsvp !== false);
-
-    // Aggregate Dietary & Allergy Requirements
-    const dietaryMap = new Map();
-    for (const g of activeGuests) {
-        const raw = (g.dietary_restrictions || '').trim();
-        if (!raw || raw.toLowerCase() === 'none') continue;
-        const size = Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1);
-        const existing = dietaryMap.get(raw) || { label: raw, count: 0, names: [] };
-        existing.count += size;
-        existing.names.push(g.name);
-        dietaryMap.set(raw, existing);
-    }
-    const dietarySummary = Array.from(dietaryMap.values()).sort((a, b) => b.count - a.count);
+    const headcountBreakdown = computeEventHeadcountBreakdown(guestList);
+    const dietarySummary = headcountBreakdown.specialDietarySummary;
+    const hasCateringOrHeadcountData =
+        headcountBreakdown.going.totalHeadcount > 0 ||
+        headcountBreakdown.maybe.totalHeadcount > 0;
 
     // Aggregate Crowd Song Requests, Potluck & Guest Notes
     const songRequests = activeGuests
@@ -621,8 +614,8 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                 <AttendanceStatsWidget guests={event.guests} />
             )}
 
-            {/* Host Catering, Allergies, Playlist & Guest Notes Hub */}
-            {(dietarySummary.length > 0 || songRequests.length > 0 || potluckItems.length > 0 || guestNotes.length > 0) && (
+            {/* Host Headcount (Adults / Kids + Kids Age Groups), Veg / Non-Veg Catering, Playlist & Notes Hub */}
+            {(hasCateringOrHeadcountData || dietarySummary.length > 0 || songRequests.length > 0 || potluckItems.length > 0 || guestNotes.length > 0) && (
                 <div
                     style={{
                         background: 'var(--bg-card)',
@@ -632,7 +625,7 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                         border: '1px solid var(--border)',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '1.05rem',
+                        gap: '1.1rem',
                     }}
                 >
                     <h3
@@ -647,10 +640,266 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                         }}
                     >
                         <Sparkles size={17} style={{ color: '#a855f7' }} />
-                        Party Catering, Playlist &amp; Guest Notes
+                        Headcount, Catering (Veg / Non-Veg), Playlist &amp; Notes
                     </h3>
 
-                    {/* 1. Dietary & Allergy Tally */}
+                    {/* 1A. Adults vs Kids Breakdown + Kids Age Groups */}
+                    {hasCateringOrHeadcountData && (
+                        <div>
+                            <div
+                                style={{
+                                    fontSize: '0.75rem',
+                                    fontWeight: 700,
+                                    textTransform: 'uppercase',
+                                    letterSpacing: '0.05em',
+                                    color: 'var(--text-secondary)',
+                                    marginBottom: '0.5rem',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 6,
+                                }}
+                            >
+                                <Users size={14} style={{ color: '#818cf8' }} />
+                                Adults &amp; Kids Breakdown (Confirmed Going)
+                            </div>
+
+                            <div
+                                style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                                    gap: '0.6rem',
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        padding: '0.65rem 0.85rem',
+                                        borderRadius: 12,
+                                        background: 'rgba(99, 102, 241, 0.12)',
+                                        border: '1px solid rgba(129, 140, 248, 0.3)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                    }}
+                                >
+                                    <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                        🧑 Adults
+                                    </span>
+                                    <strong style={{ fontSize: '1.15rem', fontWeight: 800, color: '#a5b4fc' }}>
+                                        {headcountBreakdown.going.adults}
+                                    </strong>
+                                </div>
+
+                                <div
+                                    style={{
+                                        padding: '0.65rem 0.85rem',
+                                        borderRadius: 12,
+                                        background: 'rgba(236, 72, 153, 0.12)',
+                                        border: '1px solid rgba(244, 114, 182, 0.3)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                    }}
+                                >
+                                    <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                                        🧒 Kids
+                                    </span>
+                                    <strong style={{ fontSize: '1.15rem', fontWeight: 800, color: '#f472b6' }}>
+                                        {headcountBreakdown.going.kids}
+                                    </strong>
+                                </div>
+                            </div>
+
+                            {headcountBreakdown.maybe.totalHeadcount > 0 && (
+                                <div style={{ fontSize: '0.75rem', color: '#fbbf24', marginTop: '0.4rem', fontWeight: 600 }}>
+                                    + Maybe buffer: {headcountBreakdown.maybe.adults} Adults • {headcountBreakdown.maybe.kids} Kids
+                                </div>
+                            )}
+
+                            {/* Kids Age Group Pills */}
+                            {headcountBreakdown.kidsAgeBreakdown.length > 0 && (
+                                <div style={{ marginTop: '0.6rem' }}>
+                                    <div
+                                        style={{
+                                            fontSize: '0.72rem',
+                                            fontWeight: 700,
+                                            color: 'var(--text-secondary)',
+                                            marginBottom: '0.35rem',
+                                        }}
+                                    >
+                                        🧒 Kids by Age Group:
+                                    </div>
+                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                                        {headcountBreakdown.kidsAgeBreakdown.map((ag) => (
+                                            <span
+                                                key={ag.key}
+                                                title={
+                                                    ag.families.length > 0
+                                                        ? `Families: ${ag.families.join(', ')}`
+                                                        : undefined
+                                                }
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: 5,
+                                                    padding: '0.3rem 0.7rem',
+                                                    borderRadius: 999,
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: 700,
+                                                    background: 'rgba(244, 114, 182, 0.14)',
+                                                    border: '1px solid rgba(244, 114, 182, 0.35)',
+                                                    color: '#fbcfe8',
+                                                }}
+                                            >
+                                                {ag.emoji} {ag.shortLabel}:{' '}
+                                                <strong>{ag.goingCount}</strong>
+                                                {ag.maybeCount > 0 ? ` (+${ag.maybeCount} maybe)` : ''}
+                                            </span>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* 1B. Veg vs Non-Veg Catering Breakdown */}
+                    {hasCateringOrHeadcountData && (() => {
+                        const gVeg = headcountBreakdown.going.veg;
+                        const gNonVeg = headcountBreakdown.going.nonVeg;
+                        const gUnspec = headcountBreakdown.going.unspecifiedFood;
+                        const gTotal = Math.max(1, headcountBreakdown.going.totalHeadcount);
+                        return (
+                            <div>
+                                <div
+                                    style={{
+                                        fontSize: '0.75rem',
+                                        fontWeight: 700,
+                                        textTransform: 'uppercase',
+                                        letterSpacing: '0.05em',
+                                        color: 'var(--text-secondary)',
+                                        marginBottom: '0.5rem',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 6,
+                                    }}
+                                >
+                                    <Utensils size={14} style={{ color: '#34d399' }} />
+                                    Veg &amp; Non-Veg Food Breakdown (Confirmed Going)
+                                </div>
+
+                                <div
+                                    style={{
+                                        display: 'grid',
+                                        gridTemplateColumns:
+                                            gUnspec > 0
+                                                ? 'repeat(3, minmax(0, 1fr))'
+                                                : 'repeat(2, minmax(0, 1fr))',
+                                        gap: '0.55rem',
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            padding: '0.6rem 0.75rem',
+                                            borderRadius: 12,
+                                            background: 'rgba(16, 185, 129, 0.14)',
+                                            border: '1px solid rgba(52, 211, 153, 0.35)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: 6,
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#a7f3d0' }}>
+                                            🌿 Veg
+                                        </span>
+                                        <strong style={{ fontSize: '1.1rem', fontWeight: 800, color: '#34d399' }}>
+                                            {gVeg}
+                                        </strong>
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            padding: '0.6rem 0.75rem',
+                                            borderRadius: 12,
+                                            background: 'rgba(249, 115, 22, 0.14)',
+                                            border: '1px solid rgba(251, 146, 60, 0.38)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: 6,
+                                        }}
+                                    >
+                                        <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#fed7aa' }}>
+                                            🍗 Non-Veg
+                                        </span>
+                                        <strong style={{ fontSize: '1.1rem', fontWeight: 800, color: '#fb923c' }}>
+                                            {gNonVeg}
+                                        </strong>
+                                    </div>
+
+                                    {gUnspec > 0 && (
+                                        <div
+                                            style={{
+                                                padding: '0.6rem 0.75rem',
+                                                borderRadius: 12,
+                                                background: 'rgba(148, 163, 184, 0.1)',
+                                                border: '1px solid rgba(148, 163, 184, 0.25)',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: 6,
+                                            }}
+                                        >
+                                            <span style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-secondary)' }}>
+                                                ❔ Unset
+                                            </span>
+                                            <strong style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+                                                {gUnspec}
+                                            </strong>
+                                        </div>
+                                    )}
+                                </div>
+
+                                {/* Proportional Veg / Non-Veg Visual Bar */}
+                                {headcountBreakdown.going.totalHeadcount > 0 && (
+                                    <div
+                                        style={{
+                                            display: 'flex',
+                                            height: 7,
+                                            borderRadius: 999,
+                                            overflow: 'hidden',
+                                            marginTop: '0.55rem',
+                                            background: 'rgba(148, 163, 184, 0.2)',
+                                        }}
+                                    >
+                                        {gVeg > 0 && (
+                                            <div
+                                                style={{
+                                                    width: `${(gVeg / gTotal) * 100}%`,
+                                                    background: '#10b981',
+                                                }}
+                                            />
+                                        )}
+                                        {gNonVeg > 0 && (
+                                            <div
+                                                style={{
+                                                    width: `${(gNonVeg / gTotal) * 100}%`,
+                                                    background: '#f97316',
+                                                }}
+                                            />
+                                        )}
+                                    </div>
+                                )}
+
+                                {(headcountBreakdown.maybe.veg > 0 || headcountBreakdown.maybe.nonVeg > 0) && (
+                                    <div style={{ fontSize: '0.74rem', color: '#fbbf24', marginTop: '0.4rem', fontWeight: 600 }}>
+                                        + Maybe food buffer: 🌿 {headcountBreakdown.maybe.veg} Veg • 🍗 {headcountBreakdown.maybe.nonVeg} Non-Veg
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
+
+                    {/* 1C. Special Dietary & Allergy Tally */}
                     {dietarySummary.length > 0 && (
                         <div>
                             <div
@@ -667,7 +916,7 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                                 }}
                             >
                                 <Utensils size={14} style={{ color: '#34d399' }} />
-                                Dietary &amp; Allergy Breakdown (Headcount)
+                                Allergies &amp; Special Dietary Notes
                             </div>
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
                                 {dietarySummary.map((item) => {
@@ -881,6 +1130,14 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                             <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                                 Total People Going ({confirmedGuests.length} {confirmedGuests.length === 1 ? 'RSVP' : 'RSVPs'})
                             </div>
+                            <div style={{ fontSize: 12, fontWeight: 700, color: '#a5b4fc', marginTop: 2 }}>
+                                🧑 {headcountBreakdown.going.adults} Adults • 🧒 {headcountBreakdown.going.kids} Kids
+                            </div>
+                            {(headcountBreakdown.going.veg > 0 || headcountBreakdown.going.nonVeg > 0) && (
+                                <div style={{ fontSize: 12, fontWeight: 700, color: '#34d399', marginTop: 1 }}>
+                                    🌿 {headcountBreakdown.going.veg} Veg • 🍗 {headcountBreakdown.going.nonVeg} Non-Veg
+                                </div>
+                            )}
                         </div>
                     </div>
                     <div style={{ textAlign: 'right' }}>

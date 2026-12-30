@@ -15,6 +15,11 @@ import {
     downloadIcsCalendarFile,
 } from '../utils/inviteThemes';
 import {
+    KID_AGE_GROUPS,
+    SPECIAL_DIET_TAGS,
+    getGuestPartySplit,
+} from '../utils/guestBreakdownUtils';
+import {
     Calendar,
     Clock,
     MapPin,
@@ -33,7 +38,7 @@ import {
 } from 'lucide-react';
 import './PublicInvitation.css';
 
-const DIETARY_PRESETS = ['None', 'Vegetarian', 'Vegan', 'Halal', 'Gluten-Free', 'Nut Allergy'];
+const DIETARY_PRESETS = SPECIAL_DIET_TAGS;
 
 const PARTICLE_SLOTS = [
     { top: '7%', left: '8%', delay: '0s' },
@@ -90,15 +95,55 @@ const PublicInvitation = () => {
     const [guestToken, setGuestToken] = useState(null);
     const [showGallery, setShowGallery] = useState(false);
 
-    // Interactive RSVP form state
+    // Interactive RSVP form state (Adults + Kids + Kids Age Groups + Veg/Non-Veg + Allergies)
     const [selectedChoice, setSelectedChoice] = useState(null); // 'going' | 'maybe' | 'declined'
     const [guestName, setGuestName] = useState('');
     const [guestPhone, setGuestPhone] = useState('');
-    const [partySize, setPartySize] = useState(1);
+    const [adultsCount, setAdultsCount] = useState(1);
+    const [kidsCount, setKidsCount] = useState(0);
+    const [kidsAges, setKidsAges] = useState([]); // Array of age bracket keys ('0-4' | '5-9' | '10-13' | '14-17')
+    const [foodMode, setFoodMode] = useState(''); // '' | 'veg' | 'non_veg' | 'mixed'
+    const [vegCount, setVegCount] = useState(1);
     const [dietary, setDietary] = useState('None');
     const [guestNote, setGuestNote] = useState('');
     const [songRequest, setSongRequest] = useState('');
     const [bringingItem, setBringingItem] = useState('');
+
+    const partySize = Math.max(1, adultsCount + kidsCount);
+
+    const updateKidsCountWithAges = (nextKids) => {
+        const clamped = Math.min(10, Math.max(0, nextKids));
+        setKidsCount(clamped);
+        setKidsAges((prev) => {
+            if (clamped === 0) return [];
+            const next = prev.slice(0, clamped);
+            while (next.length < clamped) {
+                next.push(next[next.length - 1] || '5-9');
+            }
+            return next;
+        });
+        const nextTotal = adultsCount + clamped;
+        if (foodMode === 'veg') {
+            setVegCount(nextTotal);
+        } else if (foodMode === 'non_veg') {
+            setVegCount(0);
+        } else if (foodMode === 'mixed') {
+            setVegCount((v) => Math.min(nextTotal, Math.max(0, v)));
+        }
+    };
+
+    const updateAdultsCountWithFood = (nextAdults) => {
+        const clamped = Math.min(15, Math.max(1, nextAdults));
+        setAdultsCount(clamped);
+        const nextTotal = clamped + kidsCount;
+        if (foodMode === 'veg') {
+            setVegCount(nextTotal);
+        } else if (foodMode === 'non_veg') {
+            setVegCount(0);
+        } else if (foodMode === 'mixed') {
+            setVegCount((v) => Math.min(nextTotal, Math.max(0, v)));
+        }
+    };
 
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [feedbackBanner, setFeedbackBanner] = useState('');
@@ -117,11 +162,33 @@ const PublicInvitation = () => {
         if (!g) return;
         const resolvedStatus =
             g.rsvp_status || (g.rsvp === true ? 'going' : g.rsvp === false ? 'declined' : null);
+        const split = getGuestPartySplit(g);
         setSelectedChoice(resolvedStatus);
         setGuestName(g.name || '');
         setGuestPhone(g.phone || '');
-        setPartySize(Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1));
-        setDietary(g.dietary_restrictions || 'None');
+        setAdultsCount(Math.max(1, split.adults || 1));
+        setKidsCount(Math.max(0, split.kids || 0));
+        setKidsAges(
+            split.kids > 0
+                ? Array.from({ length: split.kids }, (_, idx) => split.kidsAges[idx] || '5-9')
+                : []
+        );
+        if (split.hasFoodSplit) {
+            if (split.veg === split.total && split.nonVeg === 0) {
+                setFoodMode('veg');
+                setVegCount(split.total);
+            } else if (split.nonVeg === split.total && split.veg === 0) {
+                setFoodMode('non_veg');
+                setVegCount(0);
+            } else {
+                setFoodMode('mixed');
+                setVegCount(split.veg);
+            }
+        } else {
+            setFoodMode('');
+            setVegCount(1);
+        }
+        setDietary(split.specialDiet || 'None');
         setGuestNote(g.guest_note || '');
         setSongRequest(g.song_request || '');
         setBringingItem(g.bringing_item || '');
@@ -184,6 +251,30 @@ const PublicInvitation = () => {
         setIsSubmitting(true);
         setFormError('');
         try {
+            const isDeclined = activeChoice === 'declined';
+            const computedVeg =
+                isDeclined || !foodMode
+                    ? undefined
+                    : foodMode === 'veg'
+                      ? partySize
+                      : foodMode === 'non_veg'
+                        ? 0
+                        : Math.min(partySize, Math.max(0, vegCount));
+            const computedNonVeg =
+                isDeclined || !foodMode ? undefined : Math.max(0, partySize - (computedVeg || 0));
+
+            const foodLabel =
+                foodMode === 'veg'
+                    ? 'Vegetarian'
+                    : foodMode === 'non_veg'
+                      ? 'Non-Veg'
+                      : foodMode === 'mixed'
+                        ? `${computedVeg} Veg, ${computedNonVeg} Non-Veg`
+                        : '';
+            const specialLabel = dietary && dietary !== 'None' ? dietary : '';
+            const combinedDietary =
+                [foodLabel, specialLabel].filter(Boolean).join(' • ') || null;
+
             const payload = {
                 guestId: !forceNewGuest && guest?.id && guestToken ? guest.id : undefined,
                 guestToken: !forceNewGuest && guest?.id && guestToken ? guestToken : undefined,
@@ -191,8 +282,14 @@ const PublicInvitation = () => {
                 name: trimmedName || guest?.name,
                 phone: guestPhone.trim() || guest?.phone || undefined,
                 response: activeChoice,
-                partySize: activeChoice === 'declined' ? 1 : partySize,
-                dietaryRestrictions: dietary && dietary !== 'None' ? dietary : null,
+                partySize: isDeclined ? 1 : partySize,
+                adultsCount: isDeclined ? 1 : adultsCount,
+                kidsCount: isDeclined ? 0 : kidsCount,
+                kidsAges: isDeclined || kidsCount === 0 ? [] : kidsAges.slice(0, kidsCount),
+                foodPreference: isDeclined ? undefined : foodMode || undefined,
+                vegCount: computedVeg,
+                nonVegCount: computedNonVeg,
+                dietaryRestrictions: isDeclined ? null : combinedDietary,
                 note: guestNote.trim() || null,
                 songRequest: songRequest.trim() || null,
                 bringingItem: bringingItem.trim() || null,
@@ -213,6 +310,11 @@ const PublicInvitation = () => {
                 rsvp: activeChoice === 'going' ? true : activeChoice === 'declined' ? false : null,
                 rsvp_status: activeChoice,
                 expected_party_size: payload.partySize,
+                adults_count: payload.adultsCount,
+                kids_count: payload.kidsCount,
+                kids_ages: payload.kidsAges,
+                veg_count: payload.vegCount ?? null,
+                non_veg_count: payload.nonVegCount ?? null,
                 dietary_restrictions: payload.dietaryRestrictions,
                 guest_note: payload.note,
                 song_request: payload.songRequest,
@@ -289,6 +391,28 @@ const PublicInvitation = () => {
             if (guestToken) {
                 headers['x-guest-token'] = guestToken;
             }
+            const computedVeg = !foodMode
+                ? null
+                : foodMode === 'veg'
+                  ? partySize
+                  : foodMode === 'non_veg'
+                    ? 0
+                    : Math.min(partySize, Math.max(0, vegCount));
+            const computedNonVeg = !foodMode
+                ? null
+                : Math.max(0, partySize - (computedVeg || 0));
+            const foodLabel =
+                foodMode === 'veg'
+                    ? 'Vegetarian'
+                    : foodMode === 'non_veg'
+                      ? 'Non-Veg'
+                      : foodMode === 'mixed'
+                        ? `${computedVeg} Veg, ${computedNonVeg} Non-Veg`
+                        : '';
+            const specialLabel = dietary && dietary !== 'None' ? dietary : '';
+            const combinedDietary =
+                [foodLabel, specialLabel].filter(Boolean).join(' • ') || null;
+
             const res = await fetch(`${API_URL}/public/events/${id}/guests/${guest.id}/extras`, {
                 method: 'PATCH',
                 credentials: 'include',
@@ -296,7 +420,13 @@ const PublicInvitation = () => {
                 body: JSON.stringify({
                     guestToken: guestToken || undefined,
                     partySize,
-                    dietaryRestrictions: dietary && dietary !== 'None' ? dietary : null,
+                    adultsCount,
+                    kidsCount,
+                    kidsAges: kidsCount > 0 ? kidsAges.slice(0, kidsCount) : [],
+                    foodPreference: foodMode || 'unspecified',
+                    vegCount: computedVeg,
+                    nonVegCount: computedNonVeg,
+                    dietaryRestrictions: combinedDietary,
                     note: guestNote.trim() || null,
                     songRequest: songRequest.trim() || null,
                     bringingItem: bringingItem.trim() || null,
@@ -376,6 +506,430 @@ const PublicInvitation = () => {
         background: theme.isLight ? 'rgba(255,255,255,0.95)' : 'rgba(9, 13, 28, 0.72)',
         border: `1px solid ${theme.cardBorder}`,
         color: theme.textPrimary,
+    };
+
+    const renderPartyAndFoodControls = (idPrefix) => {
+        const nonVegCount = Math.max(0, partySize - vegCount);
+        return (
+            <>
+                {/* Adults & Kids Split Steppers */}
+                <div className="public-invite-field">
+                    <div
+                        style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: 4,
+                        }}
+                    >
+                        <label htmlFor={`${uid}-${idPrefix}-adults`}>
+                            Who&apos;s Coming? (Adults &amp; Kids)
+                        </label>
+                        <span
+                            style={{
+                                fontSize: '0.75rem',
+                                fontWeight: 800,
+                                color: theme.accent,
+                            }}
+                        >
+                            Total: {partySize} {partySize === 1 ? 'Guest' : 'Guests'}
+                        </span>
+                    </div>
+
+                    <div
+                        style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                            gap: '0.6rem',
+                        }}
+                    >
+                        {/* Adults Stepper */}
+                        <div
+                            style={{
+                                padding: '0.55rem 0.65rem',
+                                borderRadius: 12,
+                                border: `1px solid ${theme.cardBorder}`,
+                                background: 'rgba(128,128,128,0.1)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                            }}
+                        >
+                            <div style={{ fontSize: '0.75rem', fontWeight: 700, opacity: 0.9 }}>
+                                🧑 Adults
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                <button
+                                    type="button"
+                                    aria-label="Decrease party size"
+                                    onClick={() => updateAdultsCountWithFood(adultsCount - 1)}
+                                    style={{
+                                        width: 38,
+                                        height: 38,
+                                        borderRadius: 10,
+                                        border: `1px solid ${theme.cardBorder}`,
+                                        background: 'rgba(128,128,128,0.16)',
+                                        color: theme.textPrimary,
+                                        fontSize: '1.1rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    −
+                                </button>
+                                <span
+                                    id={`${uid}-${idPrefix}-adults`}
+                                    style={{ fontSize: '1rem', fontWeight: 800 }}
+                                >
+                                    {adultsCount}
+                                </span>
+                                <button
+                                    type="button"
+                                    aria-label="Increase party size"
+                                    onClick={() => updateAdultsCountWithFood(adultsCount + 1)}
+                                    style={{
+                                        width: 38,
+                                        height: 38,
+                                        borderRadius: 10,
+                                        border: `1px solid ${theme.cardBorder}`,
+                                        background: 'rgba(128,128,128,0.16)',
+                                        color: theme.textPrimary,
+                                        fontSize: '1.1rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    +
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* Kids Stepper */}
+                        <div
+                            style={{
+                                padding: '0.55rem 0.65rem',
+                                borderRadius: 12,
+                                border: `1px solid ${theme.cardBorder}`,
+                                background: 'rgba(128,128,128,0.1)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 6,
+                            }}
+                        >
+                            <div style={{ fontSize: '0.75rem', fontWeight: 700, opacity: 0.9 }}>
+                                🧒 Kids
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                                <button
+                                    type="button"
+                                    aria-label="Decrease kids count"
+                                    onClick={() => updateKidsCountWithAges(kidsCount - 1)}
+                                    style={{
+                                        width: 38,
+                                        height: 38,
+                                        borderRadius: 10,
+                                        border: `1px solid ${theme.cardBorder}`,
+                                        background: 'rgba(128,128,128,0.16)',
+                                        color: theme.textPrimary,
+                                        fontSize: '1.1rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    −
+                                </button>
+                                <span
+                                    id={`${uid}-${idPrefix}-kids`}
+                                    style={{ fontSize: '1rem', fontWeight: 800 }}
+                                >
+                                    {kidsCount}
+                                </span>
+                                <button
+                                    type="button"
+                                    aria-label="Increase kids count"
+                                    onClick={() => updateKidsCountWithAges(kidsCount + 1)}
+                                    style={{
+                                        width: 38,
+                                        height: 38,
+                                        borderRadius: 10,
+                                        border: `1px solid ${theme.cardBorder}`,
+                                        background: 'rgba(128,128,128,0.16)',
+                                        color: theme.textPrimary,
+                                        fontSize: '1.1rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    +
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* Kids Age Group Picker (Revealed smoothly whenever kidsCount > 0) */}
+                {kidsCount > 0 && (
+                    <div
+                        className="public-invite-field"
+                        style={{
+                            padding: '0.65rem 0.75rem',
+                            borderRadius: 12,
+                            background: 'rgba(128,128,128,0.09)',
+                            border: `1px solid ${theme.cardBorder}`,
+                        }}
+                    >
+                        <label style={{ marginBottom: 6 }}>
+                            🧒 {kidsCount === 1 ? "Kid's Age Group" : 'Kids Age Groups'} (helps host plan snacks &amp; games!)
+                        </label>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            {Array.from({ length: kidsCount }, (_, kidIdx) => {
+                                const selectedAge = kidsAges[kidIdx] || '5-9';
+                                return (
+                                    <div
+                                        key={kidIdx}
+                                        style={{
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            flexWrap: 'wrap',
+                                            gap: '0.35rem',
+                                        }}
+                                    >
+                                        {kidsCount > 1 && (
+                                            <span
+                                                style={{
+                                                    fontSize: '0.74rem',
+                                                    fontWeight: 800,
+                                                    minWidth: 44,
+                                                    color: theme.accent,
+                                                }}
+                                            >
+                                                Kid {kidIdx + 1}:
+                                            </span>
+                                        )}
+                                        {KID_AGE_GROUPS.map((ag) => {
+                                            const active = selectedAge === ag.key;
+                                            return (
+                                                <button
+                                                    key={ag.key}
+                                                    type="button"
+                                                    aria-label={
+                                                        kidsCount === 1
+                                                            ? `Kid age ${ag.shortLabel}`
+                                                            : `Kid ${kidIdx + 1} age ${ag.shortLabel}`
+                                                    }
+                                                    aria-pressed={active}
+                                                    onClick={() =>
+                                                        setKidsAges((prev) => {
+                                                            const next = Array.from(
+                                                                { length: kidsCount },
+                                                                (_, i) => prev[i] || '5-9'
+                                                            );
+                                                            next[kidIdx] = ag.key;
+                                                            return next;
+                                                        })
+                                                    }
+                                                    className="dietary-chip"
+                                                    style={{
+                                                        padding: '0.32rem 0.62rem',
+                                                        fontSize: '0.75rem',
+                                                        background: active
+                                                            ? theme.buttonBg
+                                                            : 'rgba(128,128,128,0.15)',
+                                                        color: active
+                                                            ? theme.buttonText
+                                                            : theme.textPrimary,
+                                                        border: `1px solid ${theme.cardBorder}`,
+                                                    }}
+                                                >
+                                                    {ag.emoji} {ag.shortLabel}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
+                {/* Veg / Non-Veg Food Split + Optional Special Dietary / Allergy Chips */}
+                {perks.askDietary && (
+                    <>
+                        <div className="public-invite-field">
+                            <label>🍽️ Food Preference (Veg / Non-Veg)</label>
+                            <div className="dietary-chip-row">
+                                <button
+                                    type="button"
+                                    aria-label="Vegetarian"
+                                    onClick={() => {
+                                        setFoodMode('veg');
+                                        setVegCount(partySize);
+                                    }}
+                                    className="dietary-chip"
+                                    style={{
+                                        background:
+                                            foodMode === 'veg'
+                                                ? 'linear-gradient(135deg, #10b981, #059669)'
+                                                : 'rgba(128,128,128,0.15)',
+                                        color: foodMode === 'veg' ? '#ffffff' : theme.textPrimary,
+                                        border: `1px solid ${
+                                            foodMode === 'veg' ? '#10b981' : theme.cardBorder
+                                        }`,
+                                    }}
+                                >
+                                    🌿 Vegetarian
+                                </button>
+
+                                <button
+                                    type="button"
+                                    aria-label="Non-Veg"
+                                    onClick={() => {
+                                        setFoodMode('non_veg');
+                                        setVegCount(0);
+                                    }}
+                                    className="dietary-chip"
+                                    style={{
+                                        background:
+                                            foodMode === 'non_veg'
+                                                ? 'linear-gradient(135deg, #f97316, #ea580c)'
+                                                : 'rgba(128,128,128,0.15)',
+                                        color:
+                                            foodMode === 'non_veg' ? '#ffffff' : theme.textPrimary,
+                                        border: `1px solid ${
+                                            foodMode === 'non_veg' ? '#f97316' : theme.cardBorder
+                                        }`,
+                                    }}
+                                >
+                                    🍗 Non-Veg
+                                </button>
+
+                                {partySize > 1 && (
+                                    <button
+                                        type="button"
+                                        aria-label="Both Veg and Non-Veg"
+                                        onClick={() => {
+                                            if (foodMode !== 'mixed') {
+                                                setVegCount(
+                                                    Math.max(1, Math.floor(partySize / 2))
+                                                );
+                                            }
+                                            setFoodMode('mixed');
+                                        }}
+                                        className="dietary-chip"
+                                        style={{
+                                            background:
+                                                foodMode === 'mixed'
+                                                    ? theme.buttonBg
+                                                    : 'rgba(128,128,128,0.15)',
+                                            color:
+                                                foodMode === 'mixed'
+                                                    ? theme.buttonText
+                                                    : theme.textPrimary,
+                                            border: `1px solid ${theme.cardBorder}`,
+                                        }}
+                                    >
+                                        🍽️ Both (Split)
+                                    </button>
+                                )}
+                            </div>
+
+                            {foodMode === 'mixed' && partySize > 1 && (
+                                <div
+                                    style={{
+                                        marginTop: '0.45rem',
+                                        padding: '0.55rem 0.75rem',
+                                        borderRadius: 11,
+                                        background: 'rgba(128,128,128,0.12)',
+                                        border: `1px solid ${theme.cardBorder}`,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        flexWrap: 'wrap',
+                                        gap: 8,
+                                        fontSize: '0.82rem',
+                                        fontWeight: 700,
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                                        <span>🌿 Veg:</span>
+                                        <button
+                                            type="button"
+                                            aria-label="Decrease veg count"
+                                            onClick={() =>
+                                                setVegCount((v) => Math.max(1, v - 1))
+                                            }
+                                            style={{
+                                                width: 30,
+                                                height: 30,
+                                                borderRadius: 8,
+                                                border: `1px solid ${theme.cardBorder}`,
+                                                background: 'rgba(128,128,128,0.2)',
+                                                color: theme.textPrimary,
+                                                fontWeight: 800,
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            −
+                                        </button>
+                                        <span style={{ minWidth: 16, textAlign: 'center' }}>
+                                            {vegCount}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            aria-label="Increase veg count"
+                                            onClick={() =>
+                                                setVegCount((v) => Math.min(partySize - 1, v + 1))
+                                            }
+                                            style={{
+                                                width: 30,
+                                                height: 30,
+                                                borderRadius: 8,
+                                                border: `1px solid ${theme.cardBorder}`,
+                                                background: 'rgba(128,128,128,0.2)',
+                                                color: theme.textPrimary,
+                                                fontWeight: 800,
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            +
+                                        </button>
+                                    </div>
+                                    <div>🍗 Non-Veg: {nonVegCount}</div>
+                                </div>
+                            )}
+                        </div>
+
+                        <div className="public-invite-field">
+                            <label>🥗 Allergies / Special Diet (Optional)</label>
+                            <div className="dietary-chip-row">
+                                {DIETARY_PRESETS.map((opt) => (
+                                    <button
+                                        key={opt}
+                                        type="button"
+                                        onClick={() => setDietary(opt)}
+                                        className="dietary-chip"
+                                        style={{
+                                            background:
+                                                dietary === opt
+                                                    ? theme.buttonBg
+                                                    : 'rgba(128,128,128,0.15)',
+                                            color:
+                                                dietary === opt
+                                                    ? theme.buttonText
+                                                    : theme.textPrimary,
+                                            border: `1px solid ${theme.cardBorder}`,
+                                        }}
+                                    >
+                                        {opt}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                    </>
+                )}
+            </>
+        );
     };
 
     return (
@@ -704,7 +1258,11 @@ const PublicInvitation = () => {
                                     setSelectedChoice('going');
                                     setGuestName('');
                                     setGuestPhone('');
-                                    setPartySize(1);
+                                    setAdultsCount(1);
+                                    setKidsCount(0);
+                                    setKidsAges([]);
+                                    setFoodMode('');
+                                    setVegCount(1);
                                     setDietary('None');
                                     setGuestNote('');
                                     setSongRequest('');
@@ -898,89 +1456,7 @@ const PublicInvitation = () => {
 
                             {selectedChoice !== 'declined' && (
                                 <>
-                                    {/* Party Size Stepper */}
-                                    <div className="public-invite-field">
-                                        <label htmlFor={`${uid}-party-size`}>
-                                            Total Party Size (Including You)
-                                        </label>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                                            <button
-                                                type="button"
-                                                aria-label="Decrease party size"
-                                                onClick={() => setPartySize((p) => Math.max(1, p - 1))}
-                                                style={{
-                                                    width: 46,
-                                                    height: 46,
-                                                    borderRadius: 12,
-                                                    border: `1px solid ${theme.cardBorder}`,
-                                                    background: 'rgba(128,128,128,0.16)',
-                                                    color: theme.textPrimary,
-                                                    fontSize: '1.2rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer',
-                                                }}
-                                            >
-                                                −
-                                            </button>
-                                            <input
-                                                id={`${uid}-party-size`}
-                                                name="partySize"
-                                                type="text"
-                                                inputMode="numeric"
-                                                readOnly
-                                                value={`${partySize} ${partySize === 1 ? 'Guest (Just me)' : `Guests (Me + ${partySize - 1})`}`}
-                                                className="public-invite-input"
-                                                style={{ ...inputStyle, textAlign: 'center', fontWeight: 700 }}
-                                            />
-                                            <button
-                                                type="button"
-                                                aria-label="Increase party size"
-                                                onClick={() => setPartySize((p) => Math.min(15, p + 1))}
-                                                style={{
-                                                    width: 46,
-                                                    height: 46,
-                                                    borderRadius: 12,
-                                                    border: `1px solid ${theme.cardBorder}`,
-                                                    background: 'rgba(128,128,128,0.16)',
-                                                    color: theme.textPrimary,
-                                                    fontSize: '1.2rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer',
-                                                }}
-                                            >
-                                                +
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {perks.askDietary && (
-                                        <div className="public-invite-field">
-                                            <label>🥗 Dietary Preference</label>
-                                            <div className="dietary-chip-row">
-                                                {DIETARY_PRESETS.map((opt) => (
-                                                    <button
-                                                        key={opt}
-                                                        type="button"
-                                                        onClick={() => setDietary(opt)}
-                                                        className="dietary-chip"
-                                                        style={{
-                                                            background:
-                                                                dietary === opt
-                                                                    ? theme.buttonBg
-                                                                    : 'rgba(128,128,128,0.15)',
-                                                            color:
-                                                                dietary === opt
-                                                                    ? theme.buttonText
-                                                                    : theme.textPrimary,
-                                                            border: `1px solid ${theme.cardBorder}`,
-                                                        }}
-                                                    >
-                                                        {opt}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
+                                    {renderPartyAndFoodControls('rsvp')}
 
                                     {perks.enableSongRequests && (
                                         <div className="public-invite-field">
@@ -1085,8 +1561,8 @@ const PublicInvitation = () => {
                                 >
                                     <Edit3 size={15} style={{ color: theme.accent }} />
                                     {guest.song_request || guest.dietary_restrictions || (guest.expected_party_size || 1) > 1
-                                        ? 'Edit +1s, Dietary, Song Request or Note'
-                                        : 'Add +1s, Dietary Info or Request a Song 🎵'}
+                                        ? 'Edit Adults/Kids, Veg/Non-Veg, Song or Note'
+                                        : 'Add Family/Kids, Veg/Non-Veg or Request a Song 🎵'}
                                 </button>
                             ) : (
                                 <form
@@ -1100,84 +1576,7 @@ const PublicInvitation = () => {
                                         borderTop: `1px solid ${theme.cardBorder}`,
                                     }}
                                 >
-                                    <div className="public-invite-field">
-                                        <label htmlFor={`${uid}-edit-size`}>Party Size (Including You)</label>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                                            <button
-                                                type="button"
-                                                aria-label="Decrease party size"
-                                                onClick={() => setPartySize((p) => Math.max(1, p - 1))}
-                                                style={{
-                                                    width: 46,
-                                                    height: 46,
-                                                    borderRadius: 12,
-                                                    border: `1px solid ${theme.cardBorder}`,
-                                                    background: 'rgba(128,128,128,0.16)',
-                                                    color: theme.textPrimary,
-                                                    fontSize: '1.2rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer',
-                                                }}
-                                            >
-                                                −
-                                            </button>
-                                            <input
-                                                id={`${uid}-edit-size`}
-                                                type="text"
-                                                readOnly
-                                                value={`${partySize} ${partySize === 1 ? 'Guest (Just me)' : `Guests (Me + ${partySize - 1})`}`}
-                                                className="public-invite-input"
-                                                style={{ ...inputStyle, textAlign: 'center', fontWeight: 700 }}
-                                            />
-                                            <button
-                                                type="button"
-                                                aria-label="Increase party size"
-                                                onClick={() => setPartySize((p) => Math.min(15, p + 1))}
-                                                style={{
-                                                    width: 46,
-                                                    height: 46,
-                                                    borderRadius: 12,
-                                                    border: `1px solid ${theme.cardBorder}`,
-                                                    background: 'rgba(128,128,128,0.16)',
-                                                    color: theme.textPrimary,
-                                                    fontSize: '1.2rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer',
-                                                }}
-                                            >
-                                                +
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {perks.askDietary && (
-                                        <div className="public-invite-field">
-                                            <label>🥗 Dietary Preference</label>
-                                            <div className="dietary-chip-row">
-                                                {DIETARY_PRESETS.map((opt) => (
-                                                    <button
-                                                        key={opt}
-                                                        type="button"
-                                                        onClick={() => setDietary(opt)}
-                                                        className="dietary-chip"
-                                                        style={{
-                                                            background:
-                                                                dietary === opt
-                                                                    ? theme.buttonBg
-                                                                    : 'rgba(128,128,128,0.15)',
-                                                            color:
-                                                                dietary === opt
-                                                                    ? theme.buttonText
-                                                                    : theme.textPrimary,
-                                                            border: `1px solid ${theme.cardBorder}`,
-                                                        }}
-                                                    >
-                                                        {opt}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
+                                    {renderPartyAndFoodControls('edit')}
 
                                     {perks.enableSongRequests && (
                                         <div className="public-invite-field">

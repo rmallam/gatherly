@@ -1,36 +1,37 @@
 import React, { useMemo } from 'react';
 import { TrendingUp } from 'lucide-react';
+import { computeEventHeadcountBreakdown } from '../utils/guestBreakdownUtils';
 
 const AttendanceStatsWidget = ({ guests = [] }) => {
     const stats = useMemo(() => {
         const valid = (guests || []).filter(Boolean);
-        const goingGuests = valid.filter((g) => g.rsvp_status === 'going' || g.rsvp === true);
-        const maybeGuests = valid.filter((g) => g.rsvp_status === 'maybe');
+        const breakdown = computeEventHeadcountBreakdown(valid);
         const checkedIn = valid.filter((g) => g.attended);
 
-        const goingHeadcount = goingGuests.reduce(
-            (sum, g) => sum + Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1),
-            0
-        );
-        const maybeHeadcount = maybeGuests.reduce(
-            (sum, g) => sum + Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1),
-            0
-        );
         const totalCheckedIn = checkedIn.reduce(
             (sum, g) =>
                 sum +
                 Math.max(
                     1,
-                    parseInt(g.actual_party_size || g.expected_party_size || 1, 10) || 1
+                    parseInt(
+                        g.actual_party_size || g.attended_count || g.attendedCount || 1,
+                        10
+                    ) || 1
                 ),
             0
         );
 
         return {
             totalInvited: valid.length,
-            goingRsvps: goingGuests.length,
-            goingHeadcount,
-            maybeHeadcount,
+            goingRsvps: breakdown.going.rsvpCount,
+            goingHeadcount: breakdown.going.totalHeadcount,
+            goingAdults: breakdown.going.adults,
+            goingKids: breakdown.going.kids,
+            goingVeg: breakdown.going.veg,
+            goingNonVeg: breakdown.going.nonVeg,
+            maybeHeadcount: breakdown.maybe.totalHeadcount,
+            maybeAdults: breakdown.maybe.adults,
+            maybeKids: breakdown.maybe.kids,
             totalCheckedIn,
         };
     }, [guests]);
@@ -88,11 +89,16 @@ const AttendanceStatsWidget = ({ guests = [] }) => {
                         {stats.goingHeadcount}
                     </div>
                     <div style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--text-primary)', marginTop: 3 }}>
-                        People Going
+                        People Going ({stats.goingRsvps} {stats.goingRsvps === 1 ? 'RSVP' : 'RSVPs'})
                     </div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
-                        across {stats.goingRsvps} {stats.goingRsvps === 1 ? 'RSVP' : 'RSVPs'}
+                    <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#6ee7b7', marginTop: 2 }}>
+                        🧑 {stats.goingAdults} {stats.goingAdults === 1 ? 'Adult' : 'Adults'} • 🧒 {stats.goingKids} {stats.goingKids === 1 ? 'Kid' : 'Kids'}
                     </div>
+                    {(stats.goingVeg > 0 || stats.goingNonVeg > 0) && (
+                        <div style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginTop: 1 }}>
+                            🌿 {stats.goingVeg} Veg • 🍗 {stats.goingNonVeg} Non-Veg
+                        </div>
+                    )}
                 </div>
 
                 {/* Maybe Headcount */}
@@ -119,7 +125,9 @@ const AttendanceStatsWidget = ({ guests = [] }) => {
                         Maybe (Headcount)
                     </div>
                     <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
-                        including +1s
+                        {stats.maybeHeadcount > 0
+                            ? `🧑 ${stats.maybeAdults} Adults • 🧒 ${stats.maybeKids} Kids`
+                            : 'including +1s'}
                     </div>
                 </div>
 

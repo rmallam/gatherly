@@ -3,6 +3,8 @@
  * Export guest lists with RSVP and check-in data
  */
 
+import { getGuestPartySplit } from './guestBreakdownUtils';
+
 /**
  * Convert guest data to CSV format
  */
@@ -74,14 +76,20 @@ export const exportAllGuests = (event) => {
         const checkedInCount = guest.attended
             ? (guest.actual_party_size || guest.attended_count || guest.attendedCount || 1)
             : 0;
+        const split = getGuestPartySplit(guest);
         return {
             'Name': guest.name || '',
             'Phone': guest.phone || 'N/A',
             'RSVP Status': resolveRsvpLabel(guest),
-            'Party Size': guest.expected_party_size || 1,
+            'Party Size': split.total,
+            'Adults': split.adults,
+            'Kids': split.kids,
+            'Kids Age Groups': split.kidsAges.length > 0 ? split.kidsAges.join(' | ') : '',
+            'Veg Count': split.hasFoodSplit ? split.veg : '',
+            'Non-Veg Count': split.hasFoodSplit ? split.nonVeg : '',
+            'Special Dietary / Allergies': split.specialDiet || 'None',
             'Checked In': guest.attended ? 'Yes' : 'No',
             'Checked-In Count': checkedInCount,
-            'Dietary': guest.dietary_restrictions || 'None',
             'Song Request': guest.song_request || '',
             'Added Date': formatSafeDate(addedRaw),
             'Added Time': formatSafeTime(addedRaw)

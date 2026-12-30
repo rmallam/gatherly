@@ -55,6 +55,200 @@ const MAX_PARTY_PHOTOS_PER_EVENT = 150;
 const MAX_PARTY_PHOTO_BYTES = 3.5 * 1024 * 1024; // ~3.5MB max after client compression
 const MAX_PARTY_PHOTO_PIXELS = 25_000_000; // Guard against decompression-bomb images
 
+export const VALID_KID_AGE_GROUPS = ['0-4', '5-9', '10-13', '14-17'];
+
+let guestBreakdownColumnsEnsured = false;
+async function ensureGuestBreakdownColumns() {
+    if (guestBreakdownColumnsEnsured) return;
+    const alters = [
+        'ALTER TABLE guests ADD COLUMN IF NOT EXISTS adults_count INTEGER',
+        'ALTER TABLE guests ADD COLUMN IF NOT EXISTS kids_count INTEGER DEFAULT 0',
+        "ALTER TABLE guests ADD COLUMN IF NOT EXISTS kids_ages JSONB DEFAULT '[]'::jsonb",
+        'ALTER TABLE guests ADD COLUMN IF NOT EXISTS veg_count INTEGER',
+        'ALTER TABLE guests ADD COLUMN IF NOT EXISTS non_veg_count INTEGER',
+    ];
+    for (const sql of alters) {
+        await query(sql).catch(() => {});
+    }
+    guestBreakdownColumnsEnsured = true;
+}
+
+function parseKidsAgesArray(raw) {
+    if (!raw) return [];
+    let arr = raw;
+    if (typeof raw === 'string') {
+        try {
+            arr = JSON.parse(raw);
+        } catch {
+            arr = raw.split(',').map((s) => s.trim());
+        }
+    }
+    if (!Array.isArray(arr)) return [];
+    return arr
+        .map((item) => String(item || '').trim())
+        .filter((item) => VALID_KID_AGE_GROUPS.includes(item))
+        .slice(0, 15);
+}
+
+/**
+ * Normalizes Adults + Kids + Kids Age Groups + Veg/Non-Veg counts consistently
+ * across new RSVPs, returning guest updates, and quick extras patches.
+ */
+function resolveGuestBreakdown(body = {}, rsvpStatus = 'going', existingGuest = null) {
+    if (rsvpStatus === 'declined') {
+        return {
+            partySize: 1,
+            adultsCount: 1,
+            kidsCount: 0,
+            kidsAges: [],
+            vegCount: null,
+            nonVegCount: null,
+        };
+    }
+
+    const hasExplicitAdultsOrKids =
+        body.adultsCount !== undefined || body.kidsCount !== undefined;
+    const hasExplicitPartySize =
+        body.partySize !== undefined || body.plusOnes !== undefined;
+
+    let adultsCount = null;
+    let kidsCount = 0;
+    let partySize = 1;
+    let kidsAges = [];
+
+    if (hasExplicitAdultsOrKids) {
+        adultsCount = Math.min(
+            15,
+            Math.max(1, Math.round(Number(body.adultsCount ?? 1)) || 1)
+        );
+        kidsCount = Math.min(
+            10,
+            Math.max(0, Math.round(Number(body.kidsCount ?? 0)) || 0)
+        );
+        partySize = Math.min(25, adultsCount + kidsCount);
+        kidsAges =
+            kidsCount > 0
+                ? parseKidsAgesArray(body.kidsAges ?? existingGuest?.kids_ages).slice(0, kidsCount)
+                : [];
+    } else if (hasExplicitPartySize) {
+        const rawParty =
+            body.partySize !== undefined ? Number(body.partySize) : Number(body.plusOnes);
+        partySize = Math.min(20, Math.max(1, Math.round(rawParty) || 1));
+        if (
+            existingGuest &&
+            Number(existingGuest.adults_count || 0) + Number(existingGuest.kids_count || 0) ===
+                partySize
+        ) {
+            adultsCount = Number(existingGuest.adults_count);
+            kidsCount = Number(existingGuest.kids_count || 0);
+            kidsAges = kidsCount > 0 ? parseKidsAgesArray(existingGuest.kids_ages).slice(0, kidsCount) : [];
+        } else {
+            adultsCount = partySize;
+            kidsCount = 0;
+            kidsAges = [];
+        }
+    } else if (existingGuest) {
+        partySize = Math.max(1, parseInt(existingGuest.expected_party_size || 1, 10) || 1);
+        if (
+            existingGuest.adults_count !== null &&
+            existingGuest.adults_count !== undefined
+        ) {
+            adultsCount = Math.max(1, parseInt(existingGuest.adults_count, 10) || 1);
+            kidsCount = Math.max(0, parseInt(existingGuest.kids_count || 0, 10) || 0);
+            kidsAges = kidsCount > 0 ? parseKidsAgesArray(existingGuest.kids_ages).slice(0, kidsCount) : [];
+        } else {
+            adultsCount = partySize;
+            kidsCount = 0;
+            kidsAges = [];
+        }
+    } else {
+        partySize = 1;
+        adultsCount = 1;
+        kidsCount = 0;
+        kidsAges = [];
+    }
+
+    // Resolve Veg vs Non-Veg counts
+    let vegCount = null;
+    let nonVegCount = null;
+    const foodPref =
+        typeof body.foodPreference === 'string'
+            ? body.foodPreference.trim().toLowerCase()
+            : null;
+    const hasExplicitVegCounts =
+        body.vegCount !== undefined || body.nonVegCount !== undefined;
+
+    if (foodPref === 'veg' || foodPref === 'all_veg') {
+        vegCount = partySize;
+        nonVegCount = 0;
+    } else if (foodPref === 'non_veg' || foodPref === 'non-veg' || foodPref === 'all_non_veg') {
+        vegCount = 0;
+        nonVegCount = partySize;
+    } else if (foodPref === 'unspecified' || foodPref === 'none') {
+        vegCount = null;
+        nonVegCount = null;
+    } else if (foodPref === 'mixed' || hasExplicitVegCounts) {
+        if (body.vegCount === null && body.nonVegCount === null) {
+            vegCount = null;
+            nonVegCount = null;
+        } else {
+            const v = Math.min(
+                partySize,
+                Math.max(0, Math.round(Number(body.vegCount ?? 0)) || 0)
+            );
+            const nv =
+                body.nonVegCount !== undefined && body.nonVegCount !== null
+                    ? Math.min(
+                          partySize - v,
+                          Math.max(0, Math.round(Number(body.nonVegCount)) || 0)
+                      )
+                    : Math.max(0, partySize - v);
+            vegCount = v;
+            nonVegCount = nv;
+        }
+    } else if (typeof body.dietaryRestrictions === 'string' && body.dietaryRestrictions.trim()) {
+        const lower = body.dietaryRestrictions.toLowerCase();
+        if (/\b(veg|vegetarian|vegan|jain)\b/.test(lower) && !/non[-\s]?veg/.test(lower)) {
+            vegCount = partySize;
+            nonVegCount = 0;
+        } else if (/non[-\s]?veg/.test(lower)) {
+            vegCount = 0;
+            nonVegCount = partySize;
+        }
+    }
+
+    if (
+        vegCount === null &&
+        nonVegCount === null &&
+        foodPref === null &&
+        !hasExplicitVegCounts &&
+        existingGuest &&
+        (existingGuest.veg_count !== null && existingGuest.veg_count !== undefined)
+    ) {
+        const prevVeg = Math.max(0, parseInt(existingGuest.veg_count || 0, 10) || 0);
+        const prevNonVeg = Math.max(0, parseInt(existingGuest.non_veg_count || 0, 10) || 0);
+        if (prevVeg + prevNonVeg === partySize) {
+            vegCount = prevVeg;
+            nonVegCount = prevNonVeg;
+        } else if (prevVeg > 0 && prevNonVeg === 0) {
+            vegCount = partySize;
+            nonVegCount = 0;
+        } else if (prevNonVeg > 0 && prevVeg === 0) {
+            vegCount = 0;
+            nonVegCount = partySize;
+        }
+    }
+
+    return {
+        partySize,
+        adultsCount,
+        kidsCount,
+        kidsAges,
+        vegCount,
+        nonVegCount,
+    };
+}
+
 /**
  * Stateless HMAC-SHA256 capability token binding (eventId, guestId) to the
  * server's JWT_SECRET so guests cannot impersonate or mutate another guest's
@@ -99,12 +293,26 @@ export function publicAttendeeKey(eventId, guestId) {
  */
 function sanitizePublicGuest(g) {
     if (!g) return null;
+    const partySize = Math.max(1, parseInt(g.expected_party_size || 1, 10) || 1);
+    const kidsCount = Math.max(0, parseInt(g.kids_count || 0, 10) || 0);
+    const adultsCount =
+        g.adults_count !== null && g.adults_count !== undefined
+            ? Math.max(1, parseInt(g.adults_count, 10) || 1)
+            : Math.max(1, partySize - kidsCount);
     return {
         id: g.id,
         name: g.name,
         rsvp: g.rsvp,
         rsvp_status: g.rsvp_status || null,
-        expected_party_size: g.expected_party_size || 1,
+        expected_party_size: partySize,
+        adults_count: adultsCount,
+        kids_count: kidsCount,
+        kids_ages: parseKidsAgesArray(g.kids_ages),
+        veg_count: g.veg_count !== null && g.veg_count !== undefined ? Number(g.veg_count) : null,
+        non_veg_count:
+            g.non_veg_count !== null && g.non_veg_count !== undefined
+                ? Number(g.non_veg_count)
+                : null,
         dietary_restrictions: g.dietary_restrictions || null,
         guest_note: g.guest_note || null,
         song_request: g.song_request || null,
@@ -774,6 +982,7 @@ router.get('/public/events/:id/poster.png', async (req, res) => {
 // ============================================================================
 router.get('/public/events/:id', publicEventReadLimiter, async (req, res) => {
     try {
+        await ensureGuestBreakdownColumns();
         const eventId = req.params.id;
         const eventsResult = await query(
             'SELECT e.*, u.name as user_name FROM events e LEFT JOIN users u ON e.user_id = u.id WHERE e.id = $1',
@@ -812,6 +1021,7 @@ router.get('/public/events/:id', publicEventReadLimiter, async (req, res) => {
         if (lookupGuestId) {
             const guestResult = await query(
                 `SELECT id, name, rsvp, rsvp_status, expected_party_size,
+                        adults_count, kids_count, kids_ages, veg_count, non_veg_count,
                         dietary_restrictions, guest_note, song_request, bringing_item, attended
                  FROM guests WHERE id = $1 AND event_id = $2`,
                 [lookupGuestId, eventId]
@@ -919,6 +1129,7 @@ router.get('/public/events/:id', publicEventReadLimiter, async (req, res) => {
 // ============================================================================
 router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) => {
     try {
+        await ensureGuestBreakdownColumns();
         const { eventId } = req.params;
         const {
             guestId: bodyGuestId,
@@ -930,6 +1141,12 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             response,
             partySize,
             plusOnes,
+            adultsCount,
+            kidsCount,
+            kidsAges,
+            foodPreference,
+            vegCount,
+            nonVegCount,
             dietaryRestrictions,
             note,
             songRequest,
@@ -967,9 +1184,14 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             return res.status(400).json({ error: 'Invalid RSVP response value' });
         }
 
-        const hasExplicitPartySize = partySize !== undefined || plusOnes !== undefined;
-        const rawParty = partySize !== undefined ? Number(partySize) : plusOnes !== undefined ? Number(plusOnes) : 1;
-        const clampedPartySize = rsvpStatus === 'declined' ? 1 : Math.min(15, Math.max(1, Math.round(rawParty) || 1));
+        const hasExplicitPartyInput =
+            partySize !== undefined ||
+            plusOnes !== undefined ||
+            adultsCount !== undefined ||
+            kidsCount !== undefined ||
+            foodPreference !== undefined ||
+            vegCount !== undefined ||
+            nonVegCount !== undefined;
 
         const cleanName = sanitizeText(name, 120);
         const cleanEmail = sanitizeText(email, 160)?.toLowerCase() || null;
@@ -1072,6 +1294,9 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             }
         }
 
+        const breakdown = resolveGuestBreakdown(req.body || {}, rsvpStatus, existingGuest);
+        const clampedPartySize = breakdown.partySize;
+
         const previousRsvpStatus = existingGuest?.rsvp_status || null;
         let guest;
         if (existingGuest) {
@@ -1085,9 +1310,6 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                     error: 'To cancel an existing confirmed RSVP, please open your personal invitation link or enter the phone/email used when RSVPing.',
                 });
             }
-            const nextPartySize = hasExplicitPartySize
-                ? clampedPartySize
-                : Math.max(1, parseInt(existingGuest.expected_party_size || 1, 10) || 1);
             const nextDietary =
                 dietaryRestrictions !== undefined
                     ? cleanDietary
@@ -1105,12 +1327,17 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                      rsvp = $4,
                      rsvp_status = $5,
                      expected_party_size = $6,
-                     dietary_restrictions = $7,
-                     guest_note = $8,
-                     song_request = $9,
-                     bringing_item = $10,
+                     adults_count = $7,
+                     kids_count = $8,
+                     kids_ages = $9,
+                     veg_count = $10,
+                     non_veg_count = $11,
+                     dietary_restrictions = $12,
+                     guest_note = $13,
+                     song_request = $14,
+                     bringing_item = $15,
                      rsvp_updated_at = CURRENT_TIMESTAMP
-                 WHERE id = $11 AND event_id = $12
+                 WHERE id = $16 AND event_id = $17
                  RETURNING *`,
                 [
                     cleanName,
@@ -1118,7 +1345,12 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                     cleanPhone,
                     rsvpBool,
                     rsvpStatus,
-                    nextPartySize,
+                    breakdown.partySize,
+                    breakdown.adultsCount,
+                    breakdown.kidsCount,
+                    JSON.stringify(breakdown.kidsAges),
+                    breakdown.vegCount,
+                    breakdown.nonVegCount,
                     nextDietary,
                     nextNote,
                     nextSong,
@@ -1142,9 +1374,15 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             const insertResult = await query(
                 `INSERT INTO guests (
                     id, event_id, name, email, phone, rsvp, rsvp_status,
-                    expected_party_size, dietary_restrictions, guest_note,
+                    expected_party_size, adults_count, kids_count, kids_ages,
+                    veg_count, non_veg_count, dietary_restrictions, guest_note,
                     song_request, bringing_item, rsvp_updated_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CURRENT_TIMESTAMP)
+                ) VALUES (
+                    $1, $2, $3, $4, $5, $6, $7,
+                    $8, $9, $10, $11,
+                    $12, $13, $14, $15,
+                    $16, $17, CURRENT_TIMESTAMP
+                )
                 RETURNING *`,
                 [
                     newGuestId,
@@ -1154,7 +1392,12 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                     cleanPhone,
                     rsvpBool,
                     rsvpStatus,
-                    clampedPartySize,
+                    breakdown.partySize,
+                    breakdown.adultsCount,
+                    breakdown.kidsCount,
+                    JSON.stringify(breakdown.kidsAges),
+                    breakdown.vegCount,
+                    breakdown.nonVegCount,
                     cleanDietary,
                     cleanNote,
                     cleanSong,
@@ -1167,7 +1410,7 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
         const isSilentGameRejoin =
             Boolean(existingGuest) &&
             previousRsvpStatus === guest.rsvp_status &&
-            !hasExplicitPartySize &&
+            !hasExplicitPartyInput &&
             !cleanDietary &&
             !cleanNote &&
             !cleanSong &&
@@ -1242,8 +1485,9 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
 // ============================================================================
 router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter, async (req, res) => {
     try {
+        await ensureGuestBreakdownColumns();
         const { eventId, guestId } = req.params;
-        const { dietaryRestrictions, note, songRequest, bringingItem, partySize, guestToken } =
+        const { dietaryRestrictions, note, songRequest, bringingItem, guestToken } =
             req.body || {};
 
         const eventRes = await query('SELECT * FROM events WHERE id = $1', [eventId]);
@@ -1272,6 +1516,11 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
         }
 
         const current = existingRes.rows[0];
+        const currentStatus =
+            current.rsvp_status ||
+            (current.rsvp === true ? 'going' : current.rsvp === false ? 'declined' : 'going');
+        const breakdown = resolveGuestBreakdown(req.body || {}, currentStatus, current);
+
         const nextDietary =
             dietaryRestrictions !== undefined
                 ? sanitizeText(dietaryRestrictions, 200)
@@ -1281,10 +1530,6 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
             songRequest !== undefined ? sanitizeText(songRequest, 140) : current.song_request;
         const nextBringing =
             bringingItem !== undefined ? sanitizeText(bringingItem, 140) : current.bringing_item;
-        const nextPartySize =
-            partySize !== undefined
-                ? Math.min(15, Math.max(1, Math.round(Number(partySize)) || 1))
-                : current.expected_party_size || 1;
 
         const updated = await query(
             `UPDATE guests
@@ -1293,10 +1538,28 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
                  song_request = $3,
                  bringing_item = $4,
                  expected_party_size = $5,
+                 adults_count = $6,
+                 kids_count = $7,
+                 kids_ages = $8,
+                 veg_count = $9,
+                 non_veg_count = $10,
                  rsvp_updated_at = CURRENT_TIMESTAMP
-             WHERE id = $6 AND event_id = $7
+             WHERE id = $11 AND event_id = $12
              RETURNING *`,
-            [nextDietary, nextNote, nextSong, nextBringing, nextPartySize, guestId, eventId]
+            [
+                nextDietary,
+                nextNote,
+                nextSong,
+                nextBringing,
+                breakdown.partySize,
+                breakdown.adultsCount,
+                breakdown.kidsCount,
+                JSON.stringify(breakdown.kidsAges),
+                breakdown.vegCount,
+                breakdown.nonVegCount,
+                guestId,
+                eventId,
+            ]
         );
 
         res.json({ success: true, guest: sanitizePublicGuest(updated.rows[0]) });
