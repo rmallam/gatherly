@@ -16,9 +16,10 @@ import {
     Users,
     CheckCircle2,
     ShieldCheck,
+    Link2,
 } from 'lucide-react';
 import API_URL from '../config/api';
-import { getGroupInviteUrl } from '../utils/inviteThemes';
+import { getGroupInviteUrl, getPersonalInviteUrl } from '../utils/inviteThemes';
 import './PartyGamesArena.css';
 
 const DEFAULT_PRIZES = [
@@ -82,6 +83,7 @@ const PartyGamesArena = ({
     guestToken = null,
     theme = null,
     onRequireRsvp = null,
+    onGuestIdentified = null,
 }) => {
     const uid = useId();
     const isHost = mode === 'host';
@@ -94,6 +96,8 @@ const PartyGamesArena = ({
     const [bannerMsg, setBannerMsg] = useState('');
     const [errorMsg, setErrorMsg] = useState('');
     const [copiedLink, setCopiedLink] = useState(false);
+    const [copiedGuestLinkId, setCopiedGuestLinkId] = useState(null);
+    const [quickJoinName, setQuickJoinName] = useState('');
 
     // Host launcher state
     const [launcherTab, setLauncherTab] = useState('tambola'); // 'tambola' | 'trivia' | 'wheel'
@@ -139,16 +143,22 @@ const PartyGamesArena = ({
         return headers;
     };
 
-    const fetchGamesSnapshot = async () => {
+    const fetchGamesSnapshot = async (overrideGuestId = null, overrideToken = null) => {
         if (!event?.id) return;
         try {
-            const qs =
-                !isHost && guest?.id && guestToken
-                    ? `?guestId=${encodeURIComponent(guest.id)}`
-                    : '';
+            const gId = overrideGuestId || guest?.id || null;
+            const gTok = overrideToken || guestToken || null;
+            const qs = !isHost && gId ? `?guestId=${encodeURIComponent(gId)}` : '';
+            const headers = getRequestHeaders(false);
+            if (!isHost && gTok) {
+                headers['x-guest-token'] = gTok;
+            }
             const res = await fetch(
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/games${qs}`,
-                { headers: getRequestHeaders(false) }
+                {
+                    credentials: 'include',
+                    headers,
+                }
             );
             if (!res.ok) return;
             const data = await res.json();
@@ -426,24 +436,78 @@ const PartyGamesArena = ({
         return true;
     };
 
-    const handleGuestJoin = async () => {
-        if (!activeGame || !ensureGuestReady()) return;
+    const handleGuestJoin = async (explicitGuest = null, explicitToken = null) => {
+        const gObj = explicitGuest || guest;
+        const gTok = explicitToken || guestToken;
+        if (!activeGame) return;
+        if (!explicitGuest && !ensureGuestReady()) return;
         setBusyAction(true);
         setErrorMsg('');
         setBannerMsg('');
         try {
+            const headers = getRequestHeaders(true);
+            if (gTok) headers['x-guest-token'] = gTok;
             const res = await fetch(
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/join`,
                 {
                     method: 'POST',
-                    headers: getRequestHeaders(true),
-                    body: JSON.stringify({ guestId: guest.id, guestToken }),
+                    credentials: 'include',
+                    headers,
+                    body: JSON.stringify({ guestId: gObj.id, guestToken: gTok }),
                 }
             );
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Could not join game');
-            await fetchGamesSnapshot();
-            setBannerMsg("🎟️ You're in! Good luck!");
+            await fetchGamesSnapshot(gObj.id, gTok);
+            setBannerMsg("🎟️ You're in! Your ticket is saved to this phone.");
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
+    const handleQuickIdentifyAndJoin = async (e) => {
+        e.preventDefault();
+        const trimmed = quickJoinName.trim();
+        if (!trimmed) {
+            setErrorMsg('Please enter your name to play.');
+            return;
+        }
+        setBusyAction(true);
+        setErrorMsg('');
+        setBannerMsg('');
+        try {
+            const rsvpRes = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/rsvp`,
+                {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        name: trimmed,
+                        response: 'going',
+                    }),
+                }
+            );
+            const rsvpData = await rsvpRes.json();
+            if (!rsvpRes.ok) {
+                throw new Error(rsvpData.error || 'Could not confirm your name');
+            }
+            const identifiedGuest = rsvpData.guest;
+            const identifiedToken = rsvpData.guestToken;
+            onGuestIdentified?.(identifiedGuest, identifiedToken);
+
+            if (activeGame && activeGame.gameType === 'tambola') {
+                await handleGuestJoin(identifiedGuest, identifiedToken);
+            } else {
+                await fetchGamesSnapshot(identifiedGuest.id, identifiedToken);
+                setBannerMsg(
+                    rsvpData.reusedExistingGuest
+                        ? `👋 Welcome back, ${identifiedGuest.name}! Reconnected to your profile.`
+                        : `🎉 You're in, ${identifiedGuest.name}!`
+                );
+            }
         } catch (err) {
             setErrorMsg(err.message);
         } finally {
@@ -458,6 +522,7 @@ const PartyGamesArena = ({
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/mark`,
                 {
                     method: 'POST',
+                    credentials: 'include',
                     headers: getRequestHeaders(true),
                     body: JSON.stringify({ guestId: guest.id, guestToken, number: num }),
                 }
@@ -487,6 +552,7 @@ const PartyGamesArena = ({
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/claim`,
                 {
                     method: 'POST',
+                    credentials: 'include',
                     headers: getRequestHeaders(true),
                     body: JSON.stringify({ guestId: guest.id, guestToken, prizeKey }),
                 }
@@ -516,6 +582,7 @@ const PartyGamesArena = ({
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/answer`,
                 {
                     method: 'POST',
+                    credentials: 'include',
                     headers: getRequestHeaders(true),
                     body: JSON.stringify({ guestId: guest.id, guestToken, choiceIndex }),
                 }
@@ -713,6 +780,133 @@ const PartyGamesArena = ({
                     </div>
                 )}
             </div>
+
+            {/* Host Per-Guest 1-Tap Personal Game Links (Zero typing on guest's phone!) */}
+            {isHost && Array.isArray(event?.guests) && event.guests.length > 0 && (
+                <details
+                    style={{
+                        padding: '0.6rem 0.85rem',
+                        borderRadius: 12,
+                        background: 'rgba(99, 102, 241, 0.09)',
+                        border: '1px solid rgba(129, 140, 248, 0.26)',
+                    }}
+                >
+                    <summary
+                        style={{
+                            fontSize: '0.8rem',
+                            fontWeight: 800,
+                            color: '#a5b4fc',
+                            cursor: 'pointer',
+                        }}
+                    >
+                        🔗 Personal 1-Tap Game Links per Guest ({event.guests.length} guests — pre-signed in!)
+                    </summary>
+                    <p
+                        style={{
+                            margin: '0.35rem 0 0.55rem',
+                            fontSize: '0.75rem',
+                            color: '#94a3b8',
+                            lineHeight: 1.4,
+                        }}
+                    >
+                        Send a guest their personal link so they never have to type their name — even if they switch browsers:
+                    </p>
+                    <div
+                        style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.4rem',
+                            maxHeight: 220,
+                            overflowY: 'auto',
+                        }}
+                    >
+                        {event.guests.map((g) => {
+                            const personalGameUrl = `${getPersonalInviteUrl(event.id, g.id)}#games`;
+                            const isCopied = copiedGuestLinkId === g.id;
+                            return (
+                                <div
+                                    key={g.id}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 8,
+                                        padding: '0.4rem 0.55rem',
+                                        borderRadius: 9,
+                                        background: 'rgba(15, 23, 42, 0.55)',
+                                        fontSize: '0.8rem',
+                                    }}
+                                >
+                                    <span
+                                        style={{
+                                            fontWeight: 700,
+                                            color: '#f8fafc',
+                                            overflow: 'hidden',
+                                            textOverflow: 'ellipsis',
+                                            whiteSpace: 'nowrap',
+                                        }}
+                                    >
+                                        {g.name}
+                                    </span>
+                                    <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                navigator.clipboard
+                                                    ?.writeText?.(personalGameUrl)
+                                                    .catch(() => {});
+                                                setCopiedGuestLinkId(g.id);
+                                                setTimeout(() => setCopiedGuestLinkId(null), 1800);
+                                            }}
+                                            style={{
+                                                minHeight: 30,
+                                                padding: '0 0.55rem',
+                                                borderRadius: 7,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: 'rgba(255,255,255,0.08)',
+                                                color: '#e2e8f0',
+                                                fontSize: '0.73rem',
+                                                fontWeight: 700,
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: 4,
+                                            }}
+                                        >
+                                            <Link2 size={12} /> {isCopied ? 'Copied!' : 'Copy Link'}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const firstName = String(g.name || 'there').split(' ')[0];
+                                                const msg = `🎲 Hi ${firstName}! Tap your personal 1-tap link to join our live party game right now (already signed in as you!):\n👉 ${personalGameUrl}`;
+                                                const cleanPhone = String(g.phone || '').replace(/\D/g, '');
+                                                const wa = cleanPhone
+                                                    ? `https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`
+                                                    : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+                                                window.open(wa, '_blank', 'noopener,noreferrer');
+                                            }}
+                                            style={{
+                                                minHeight: 30,
+                                                padding: '0 0.55rem',
+                                                borderRadius: 7,
+                                                border: 'none',
+                                                background: '#25D366',
+                                                color: '#052e16',
+                                                fontSize: '0.73rem',
+                                                fontWeight: 800,
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            WhatsApp
+                                        </button>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </details>
+            )}
 
             {bannerMsg && (
                 <div
@@ -1210,11 +1404,79 @@ const PartyGamesArena = ({
                                         </div>
                                     </details>
                                 </>
+                            ) : !guest?.id || !guestToken ? (
+                                <form
+                                    onSubmit={handleQuickIdentifyAndJoin}
+                                    style={{
+                                        padding: '0.85rem',
+                                        borderRadius: 14,
+                                        background: 'rgba(128, 128, 128, 0.12)',
+                                        border: `1px solid ${borderColor}`,
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.55rem',
+                                    }}
+                                >
+                                    <label
+                                        htmlFor={`${uid}-quick-name`}
+                                        style={{
+                                            fontSize: '0.82rem',
+                                            fontWeight: 800,
+                                            color: primaryText,
+                                        }}
+                                    >
+                                        👋 Enter your name to get (or rejoin) your Tambola ticket
+                                    </label>
+                                    <div style={{ fontSize: '0.74rem', color: secondaryText, lineHeight: 1.35 }}>
+                                        Already RSVP&apos;d or played earlier? Type your same name — we&apos;ll reconnect your existing ticket without adding a duplicate guest!
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                        <input
+                                            id={`${uid}-quick-name`}
+                                            type="text"
+                                            required
+                                            autoComplete="name"
+                                            placeholder="Your Name (e.g. Priya Sharma)"
+                                            value={quickJoinName}
+                                            onChange={(e) => setQuickJoinName(e.target.value)}
+                                            style={{
+                                                flex: '1 1 170px',
+                                                minHeight: 44,
+                                                padding: '0.5rem 0.75rem',
+                                                borderRadius: 11,
+                                                border: `1px solid ${borderColor}`,
+                                                background: theme?.isLight
+                                                    ? '#ffffff'
+                                                    : 'rgba(9, 13, 28, 0.8)',
+                                                color: primaryText,
+                                                font: 'inherit',
+                                                fontSize: '0.92rem',
+                                            }}
+                                        />
+                                        <button
+                                            type="submit"
+                                            disabled={busyAction}
+                                            style={{
+                                                minHeight: 44,
+                                                padding: '0 1rem',
+                                                borderRadius: 11,
+                                                border: 'none',
+                                                background: buttonBg,
+                                                color: buttonText,
+                                                fontWeight: 900,
+                                                fontSize: '0.88rem',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            {busyAction ? 'Joining…' : '🎟️ Get My Ticket'}
+                                        </button>
+                                    </div>
+                                </form>
                             ) : !activeGame.myPlayer?.ticket ? (
                                 <button
                                     type="button"
                                     disabled={busyAction}
-                                    onClick={handleGuestJoin}
+                                    onClick={() => handleGuestJoin()}
                                     style={{
                                         minHeight: 50,
                                         borderRadius: 14,
@@ -1228,7 +1490,7 @@ const PartyGamesArena = ({
                                 >
                                     {busyAction
                                         ? 'Dealing Your Ticket…'
-                                        : '🎟️ Get My Free Tambola Ticket'}
+                                        : `🎟️ Get My Tambola Ticket (${guest.name})`}
                                 </button>
                             ) : (
                                 <>
@@ -1388,6 +1650,60 @@ const PartyGamesArena = ({
                                         <span>⭐ Your Score: {activeGame.myPlayer.score || 0} pts</span>
                                     )}
                                 </div>
+
+                                {!isHost && (!guest?.id || !guestToken) && (
+                                    <form
+                                        onSubmit={handleQuickIdentifyAndJoin}
+                                        style={{
+                                            padding: '0.75rem',
+                                            borderRadius: 12,
+                                            background: 'rgba(128, 128, 128, 0.12)',
+                                            border: `1px solid ${borderColor}`,
+                                            display: 'flex',
+                                            gap: '0.45rem',
+                                            flexWrap: 'wrap',
+                                        }}
+                                    >
+                                        <input
+                                            type="text"
+                                            required
+                                            autoComplete="name"
+                                            aria-label="Your name to play trivia"
+                                            placeholder="Enter your name to lock answers…"
+                                            value={quickJoinName}
+                                            onChange={(e) => setQuickJoinName(e.target.value)}
+                                            style={{
+                                                flex: '1 1 170px',
+                                                minHeight: 42,
+                                                padding: '0.45rem 0.7rem',
+                                                borderRadius: 10,
+                                                border: `1px solid ${borderColor}`,
+                                                background: theme?.isLight
+                                                    ? '#ffffff'
+                                                    : 'rgba(9, 13, 28, 0.8)',
+                                                color: primaryText,
+                                                fontSize: '0.88rem',
+                                            }}
+                                        />
+                                        <button
+                                            type="submit"
+                                            disabled={busyAction}
+                                            style={{
+                                                minHeight: 42,
+                                                padding: '0 0.9rem',
+                                                borderRadius: 10,
+                                                border: 'none',
+                                                background: buttonBg,
+                                                color: buttonText,
+                                                fontWeight: 800,
+                                                fontSize: '0.84rem',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            {busyAction ? 'Joining…' : 'Join Quiz'}
+                                        </button>
+                                    </form>
+                                )}
 
                                 {qObj && (
                                     <>

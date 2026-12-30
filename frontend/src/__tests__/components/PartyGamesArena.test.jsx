@@ -156,9 +156,19 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
             };
         });
 
-        render(<PartyGamesArena event={sampleEvent} mode="host" />);
+        render(
+            <PartyGamesArena
+                event={{
+                    ...sampleEvent,
+                    guests: [{ id: 'g-42', name: 'Neha Kapoor', phone: '+61400123456' }],
+                }}
+                mode="host"
+            />
+        );
 
         expect(await screen.findByText(/Live Party Games Console/i)).toBeInTheDocument();
+        expect(screen.getByText(/Personal 1-Tap Game Links per Guest/i)).toBeInTheDocument();
+        expect(screen.getByText('Neha Kapoor')).toBeInTheDocument();
         expect(screen.getByRole('tab', { name: /Tambola/i })).toHaveAttribute(
             'aria-selected',
             'true'

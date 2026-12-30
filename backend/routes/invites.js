@@ -159,9 +159,68 @@ export function sanitizeText(val, maxLen = 200) {
     return cleaned ? cleaned.slice(0, maxLen) : null;
 }
 
-function normalizePhoneDigits(phone) {
+export function normalizePhoneDigits(phone) {
     if (!phone) return '';
     return String(phone).replace(/\D/g, '');
+}
+
+export function normalizePersonName(name) {
+    return String(name || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+}
+
+function getGuestCookieName(eventId) {
+    const clean = String(eventId || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 16);
+    return `hosteze_gs_${clean}`;
+}
+
+export function setGuestSessionCookie(req, res, eventId, guestId) {
+    if (!eventId || !guestId) return;
+    const cookieName = getGuestCookieName(eventId);
+    const token = signGuestToken(eventId, guestId);
+    const value = encodeURIComponent(`${guestId}.${token}`);
+    const isHttps =
+        req.secure ||
+        req.headers['x-forwarded-proto'] === 'https' ||
+        process.env.NODE_ENV === 'production';
+    const maxAge = 180 * 24 * 60 * 60; // 180 days
+    const attrs = [
+        `${cookieName}=${value}`,
+        'Path=/',
+        `Max-Age=${maxAge}`,
+        'HttpOnly',
+        'SameSite=Lax',
+    ];
+    if (isHttps) attrs.push('Secure');
+    res.append('Set-Cookie', attrs.join('; '));
+}
+
+export function readVerifiedGuestIdFromCookie(req, eventId) {
+    const rawCookie = req.headers?.cookie;
+    if (!rawCookie || typeof rawCookie !== 'string') return null;
+    const targetName = getGuestCookieName(eventId);
+    for (const part of rawCookie.split(';')) {
+        const eqIdx = part.indexOf('=');
+        if (eqIdx === -1) continue;
+        const key = part.slice(0, eqIdx).trim();
+        if (key !== targetName) continue;
+        let decoded = '';
+        try {
+            decoded = decodeURIComponent(part.slice(eqIdx + 1).trim());
+        } catch {
+            return null;
+        }
+        const dotIdx = decoded.indexOf('.');
+        if (dotIdx === -1) return null;
+        const candidateGuestId = decoded.slice(0, dotIdx);
+        const candidateToken = decoded.slice(dotIdx + 1);
+        if (verifyGuestToken(eventId, candidateGuestId, candidateToken)) {
+            return candidateGuestId;
+        }
+    }
+    return null;
 }
 
 function getPublicOrigin(req) {
@@ -746,21 +805,23 @@ router.get('/public/events/:id', publicEventReadLimiter, async (req, res) => {
             inviteDesign: eventJsonData.inviteDesign || {},
         };
 
-        // Fetch specific invited/returning guest if ?guest=<id> is provided
+        // Fetch specific invited/returning guest via ?guest=<id> OR persistent signed HttpOnly cookie
         // (Guest UUIDs are never exposed in public feeds; email & phone are always stripped.)
         let verifiedCallerGuestId = null;
-        if (req.query.guest) {
+        const lookupGuestId = req.query.guest || readVerifiedGuestIdFromCookie(req, eventId);
+        if (lookupGuestId) {
             const guestResult = await query(
                 `SELECT id, name, rsvp, rsvp_status, expected_party_size,
                         dietary_restrictions, guest_note, song_request, bringing_item, attended
                  FROM guests WHERE id = $1 AND event_id = $2`,
-                [req.query.guest, eventId]
+                [lookupGuestId, eventId]
             );
             if (guestResult.rows.length > 0) {
                 const matchedGuest = guestResult.rows[0];
                 event.currentUserGuest = sanitizePublicGuest(matchedGuest);
                 event.guestToken = signGuestToken(eventId, matchedGuest.id);
                 verifiedCallerGuestId = matchedGuest.id;
+                setGuestSessionCookie(req, res, eventId, matchedGuest.id);
             }
         }
 
@@ -862,6 +923,7 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
         const {
             guestId: bodyGuestId,
             guestToken: bodyGuestToken,
+            forceNewGuest,
             name,
             email,
             phone,
@@ -905,6 +967,7 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             return res.status(400).json({ error: 'Invalid RSVP response value' });
         }
 
+        const hasExplicitPartySize = partySize !== undefined || plusOnes !== undefined;
         const rawParty = partySize !== undefined ? Number(partySize) : plusOnes !== undefined ? Number(plusOnes) : 1;
         const clampedPartySize = rsvpStatus === 'declined' ? 1 : Math.min(15, Math.max(1, Math.round(rawParty) || 1));
 
@@ -917,9 +980,10 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
         const cleanBringing = sanitizeText(bringingItem, 140);
 
         let existingGuest = null;
+        let matchedByNameOnly = false;
 
         // 1. Match by explicit guestId ONLY when paired with a valid signed guestToken (or Host JWT)
-        if (bodyGuestId) {
+        if (!forceNewGuest && bodyGuestId) {
             const suppliedToken = bodyGuestToken || req.headers['x-guest-token'];
             const hostUser = await resolveOptionalHostUser(req);
             const isHost = Boolean(hostUser && canUserManageEvent(eventRow, hostUser));
@@ -937,28 +1001,93 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             }
         }
 
-        // 2. Otherwise deduplicate by email or normalized phone subscriber digits on this event
-        if (!existingGuest && (cleanEmail || cleanPhone)) {
+        // 1B. Match by persistent signed HttpOnly device cookie if guest didn't explicitly switch identity
+        if (!forceNewGuest && !existingGuest && !bodyGuestId) {
+            const cookieGuestId = readVerifiedGuestIdFromCookie(req, eventId);
+            if (cookieGuestId) {
+                const byCookie = await query(
+                    'SELECT * FROM guests WHERE id = $1 AND event_id = $2',
+                    [cookieGuestId, eventId]
+                );
+                if (byCookie.rows.length > 0) {
+                    const cg = byCookie.rows[0];
+                    if (
+                        !cleanName ||
+                        normalizePersonName(cg.name) === normalizePersonName(cleanName)
+                    ) {
+                        existingGuest = cg;
+                    }
+                }
+            }
+        }
+
+        // 2. Deduplicate by email, normalized phone digits, OR exact normalized name on this event
+        if (!forceNewGuest && !existingGuest && (cleanEmail || cleanPhone || cleanName)) {
             const candidates = await query(
-                'SELECT * FROM guests WHERE event_id = $1',
+                'SELECT * FROM guests WHERE event_id = $1 ORDER BY added_at ASC',
                 [eventId]
             );
             const targetDigits = normalizePhoneDigits(cleanPhone).replace(/^0+/, '');
             const targetTail = targetDigits.length >= 9 ? targetDigits.slice(-9) : targetDigits;
 
-            existingGuest = candidates.rows.find((g) => {
-                if (cleanEmail && g.email && g.email.toLowerCase() === cleanEmail) return true;
-                if (targetTail && targetTail.length >= 8 && g.phone) {
-                    const gDigits = normalizePhoneDigits(g.phone).replace(/^0+/, '');
-                    const gTail = gDigits.length >= 9 ? gDigits.slice(-9) : gDigits;
-                    if (gTail === targetTail) return true;
+            // 2A. Exact email or phone tail match first (strongest identifier)
+            if (cleanEmail || (targetTail && targetTail.length >= 8)) {
+                existingGuest =
+                    candidates.rows.find((g) => {
+                        if (cleanEmail && g.email && g.email.toLowerCase() === cleanEmail) {
+                            return true;
+                        }
+                        if (targetTail && targetTail.length >= 8 && g.phone) {
+                            const gDigits = normalizePhoneDigits(g.phone).replace(/^0+/, '');
+                            const gTail = gDigits.length >= 9 ? gDigits.slice(-9) : gDigits;
+                            if (gTail === targetTail) return true;
+                        }
+                        return false;
+                    }) || null;
+            }
+
+            // 2B. Exact normalized name match (prevents duplicate guest rows when returning
+            // guests re-open the link in WhatsApp/Chrome without typing a phone number!)
+            if (!existingGuest && cleanName) {
+                const normTarget = normalizePersonName(cleanName);
+                const nameMatch =
+                    candidates.rows.find((g) => {
+                        if (normalizePersonName(g.name) !== normTarget) return false;
+                        // Do not merge two genuinely different people who supplied different phones/emails
+                        if (cleanEmail && g.email && g.email.toLowerCase() !== cleanEmail) {
+                            return false;
+                        }
+                        if (targetTail && targetTail.length >= 8 && g.phone) {
+                            const gDigits = normalizePhoneDigits(g.phone).replace(/^0+/, '');
+                            const gTail = gDigits.length >= 9 ? gDigits.slice(-9) : gDigits;
+                            if (gTail && gTail !== targetTail) return false;
+                        }
+                        return true;
+                    }) || null;
+
+                if (nameMatch) {
+                    existingGuest = nameMatch;
+                    matchedByNameOnly = true;
                 }
-                return false;
-            }) || null;
+            }
         }
 
+        const previousRsvpStatus = existingGuest?.rsvp_status || null;
         let guest;
         if (existingGuest) {
+            // Security safeguard: an unverified name-only match cannot flip an existing 'going' guest to 'declined'
+            const effectiveBool =
+                matchedByNameOnly && existingGuest.rsvp_status === 'going' && rsvpStatus === 'declined'
+                    ? existingGuest.rsvp
+                    : rsvpBool;
+            const effectiveStatus =
+                matchedByNameOnly && existingGuest.rsvp_status === 'going' && rsvpStatus === 'declined'
+                    ? existingGuest.rsvp_status
+                    : rsvpStatus;
+            const nextPartySize = hasExplicitPartySize
+                ? clampedPartySize
+                : Math.max(1, parseInt(existingGuest.expected_party_size || 1, 10) || 1);
+
             const updateResult = await query(
                 `UPDATE guests
                  SET name = COALESCE($1, name),
@@ -978,9 +1107,9 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                     cleanName,
                     cleanEmail,
                     cleanPhone,
-                    rsvpBool,
-                    rsvpStatus,
-                    clampedPartySize,
+                    effectiveBool,
+                    effectiveStatus,
+                    nextPartySize,
                     cleanDietary,
                     cleanNote,
                     cleanSong,
@@ -1026,8 +1155,17 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             guest = insertResult.rows[0];
         }
 
-        // Fire non-blocking instant Push + Email alert to the event host
-        if (process.env.NODE_ENV !== 'test' && eventRow.user_id) {
+        const isSilentGameRejoin =
+            Boolean(existingGuest) &&
+            previousRsvpStatus === guest.rsvp_status &&
+            !hasExplicitPartySize &&
+            !cleanDietary &&
+            !cleanNote &&
+            !cleanSong &&
+            !cleanBringing;
+
+        // Fire non-blocking instant Push + Email alert to the event host (skip on silent game rejoins)
+        if (process.env.NODE_ENV !== 'test' && eventRow.user_id && !isSilentGameRejoin) {
             const guestLabel = guest?.name || cleanName || 'A guest';
             const partyBadge =
                 rsvpStatus === 'going' && clampedPartySize > 1
@@ -1075,9 +1213,12 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
             ]).catch(() => {});
         }
 
+        setGuestSessionCookie(req, res, eventId, guest.id);
+
         res.json({
             success: true,
-            message: 'RSVP saved!',
+            reusedExistingGuest: Boolean(existingGuest),
+            message: existingGuest ? 'Welcome back! RSVP updated.' : 'RSVP saved!',
             guest: sanitizePublicGuest(guest),
             guestToken: signGuestToken(eventId, guest.id),
         });

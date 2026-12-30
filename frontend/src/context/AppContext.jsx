@@ -652,7 +652,7 @@ export const AppProvider = ({ children }) => {
                 ? `${API_URL}/public/events/${encodeURIComponent(eventId)}?guest=${encodeURIComponent(guestId)}`
                 : `${API_URL}/public/events/${encodeURIComponent(eventId)}`;
 
-            const res = await fetch(url);
+            const res = await fetch(url, { credentials: 'include' });
             if (res.ok) {
                 return await res.json();
             }
@@ -685,6 +685,7 @@ export const AppProvider = ({ children }) => {
         try {
             const res = await fetch(`${API_URL}/public/events/${encodeURIComponent(eventId)}/rsvp`, {
                 method: 'POST',
+                credentials: 'include',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(rsvpData)
             });

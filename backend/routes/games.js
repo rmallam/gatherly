@@ -12,6 +12,7 @@ import {
     sanitizeText,
     formatPrivacySafeDisplayName,
     canUserManageEvent,
+    readVerifiedGuestIdFromCookie,
 } from './invites.js';
 
 const router = express.Router();
@@ -722,7 +723,7 @@ router.get('/public/events/:eventId/games', gameReadLimiter, async (req, res) =>
         const verifiedGuestId =
             callerGuestId && verifyGuestToken(eventId, callerGuestId, callerGuestToken)
                 ? callerGuestId
-                : null;
+                : readVerifiedGuestIdFromCookie(req, eventId);
 
         const payload = await buildEventGamesPayload(eventId, { isHost, verifiedGuestId });
         res.json(payload);
@@ -1111,23 +1112,35 @@ router.post('/events/:eventId/games/:gameId/action', authMiddleware, async (req,
 // 6. ZERO-LOGIN GUEST GAMEPLAY (STRICT HMAC guestToken AUTHORIZATION!)
 // ============================================================================
 async function verifyPlayingGuest(req, res, eventId) {
-    const guestId = req.body?.guestId || req.query?.guestId || null;
+    let guestId = req.body?.guestId || req.query?.guestId || null;
     const guestToken = req.body?.guestToken || req.headers['x-guest-token'] || null;
+    let verifiedByCookie = false;
+
+    if (!guestId) {
+        const cookieGuestId = readVerifiedGuestIdFromCookie(req, eventId);
+        if (cookieGuestId) {
+            guestId = cookieGuestId;
+            verifiedByCookie = true;
+        }
+    }
 
     if (!guestId) {
         res.status(403).json({
-            error: 'Tap Going or Maybe above and enter your name first (takes 5 seconds!) to join the live game.',
+            error: 'Enter your name first (takes 3 seconds!) to join the live game.',
             code: 'RSVP_REQUIRED_FOR_GAMES',
         });
         return null;
     }
 
-    if (!verifyGuestToken(eventId, guestId, guestToken)) {
-        res.status(403).json({
-            error: 'Invalid or missing guest game token. Please confirm your RSVP on this device first.',
-            code: 'INVALID_GUEST_TOKEN',
-        });
-        return null;
+    if (!verifiedByCookie && !verifyGuestToken(eventId, guestId, guestToken)) {
+        const cookieGuestId = readVerifiedGuestIdFromCookie(req, eventId);
+        if (!cookieGuestId || String(cookieGuestId) !== String(guestId)) {
+            res.status(403).json({
+                error: 'Invalid or missing guest game token. Please confirm your name first.',
+                code: 'INVALID_GUEST_TOKEN',
+            });
+            return null;
+        }
     }
 
     const guestRes = await query(

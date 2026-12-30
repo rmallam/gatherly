@@ -323,4 +323,48 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
         expect(spin1.status).toBe(200);
         expect(['Karan M.', 'Riya G.']).toContain(spin1.body.game.state.lastSpin.winnerLabel);
     });
+
+    it('remembers returning guests on the same mobile via signed HttpOnly cookie AND deduplicates name-only rejoins across WebViews without creating duplicate guests', async () => {
+        const beforeCountRes = await memPool.query(
+            'SELECT COUNT(*) AS count FROM guests WHERE event_id = $1',
+            [eventId]
+        );
+        const initialCount = parseInt(beforeCountRes.rows[0].count, 10);
+
+        // 1. Guest RSVPs once (no phone provided) -> receives signed HttpOnly cookie
+        const firstVisit = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Siddharth Iyer', response: 'going', partySize: 3 });
+        expect(firstVisit.status).toBe(200);
+        const sidId = firstVisit.body.guest.id;
+        const setCookieHeader = firstVisit.headers['set-cookie'];
+        expect(setCookieHeader).toBeDefined();
+        expect(setCookieHeader[0]).toContain('HttpOnly');
+        const cookiePair = setCookieHeader[0].split(';')[0];
+
+        // 2. Guest re-opens bare group link /invite/:id#games (NO ?guest= param) on the same phone -> auto-recognized via cookie!
+        const reopenSamePhone = await request(app)
+            .get(`/api/public/events/${eventId}`)
+            .set('Cookie', cookiePair);
+        expect(reopenSamePhone.status).toBe(200);
+        expect(reopenSamePhone.body.currentUserGuest.id).toBe(sidId);
+        expect(reopenSamePhone.body.currentUserGuest.name).toBe('Siddharth Iyer');
+        expect(reopenSamePhone.body.guestToken).toMatch(/^[0-9a-f]{64}$/);
+
+        // 3. Guest opens link in a different browser/WhatsApp WebView (no cookie, no ?guest=) and types their name again (no phone)
+        // -> Reuses exact same guest ID, preserves partySize=3, and creates ZERO duplicate rows!
+        const rejoinDifferentWebView = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: '  siddharth   iyer ', response: 'going' });
+        expect(rejoinDifferentWebView.status).toBe(200);
+        expect(rejoinDifferentWebView.body.reusedExistingGuest).toBe(true);
+        expect(rejoinDifferentWebView.body.guest.id).toBe(sidId);
+        expect(rejoinDifferentWebView.body.guest.expected_party_size).toBe(3);
+
+        const afterCountRes = await memPool.query(
+            'SELECT COUNT(*) AS count FROM guests WHERE event_id = $1',
+            [eventId]
+        );
+        expect(parseInt(afterCountRes.rows[0].count, 10)).toBe(initialCount + 1);
+    });
 });

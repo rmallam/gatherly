@@ -1111,6 +1111,22 @@ app.get(/^\/(invit[a-z]+|i)\/([0-9a-fA-F-]{8,})\/?$/, (req, res, next) => {
 // OpenGraph tag interceptor (Serve index.html with rich dynamic OG poster tags)
 app.get('/invite/:id', async (req, res, next) => {
     try {
+        // Canonicalize human browsers from *.onrender.com to events.hosteze.app so
+        // guest cookies & localStorage stay unified on one domain across all party visits!
+        const reqHost = String(req.get('host') || '').toLowerCase();
+        const ua = String(req.headers['user-agent'] || '');
+        const isSocialBot = /whatsapp|facebookexternalhit|twitterbot|slackbot|telegrambot|linkedinbot|discordbot/i.test(ua);
+        if (
+            process.env.NODE_ENV === 'production' &&
+            reqHost.endsWith('.onrender.com') &&
+            !isSocialBot
+        ) {
+            const qs = req.originalUrl.includes('?')
+                ? req.originalUrl.slice(req.originalUrl.indexOf('?'))
+                : '';
+            return res.redirect(302, `https://events.hosteze.app/invite/${encodeURIComponent(req.params.id)}${qs}`);
+        }
+
         const eventId = req.params.id;
 
         const eventResult = await query(

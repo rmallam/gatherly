@@ -9,7 +9,7 @@ import ContactPicker from '../components/ContactPicker';
 import ContactSelector from '../components/ContactSelector';
 import UpgradeModal from '../components/UpgradeModal';
 import { exportAllGuests, exportCheckedInGuests, downloadCSV } from '../utils/csvExport';
-import { UserPlus, QrCode, Search, CheckCircle2, ArrowLeft, Users, Upload, Smartphone, Download, Share2, Plus, X, MessageCircle, Trash2, Wand2, Copy } from 'lucide-react';
+import { UserPlus, QrCode, Search, CheckCircle2, ArrowLeft, Users, Upload, Smartphone, Download, Share2, Plus, X, MessageCircle, Trash2, Wand2, Copy, Link2 } from 'lucide-react';
 import GenerateInviteModal from '../components/GenerateInviteModal';
 import { getGroupInviteUrl, getPersonalInviteUrl, buildCleanWhatsAppInviteText } from '../utils/inviteThemes';
 import { shareInvitePosterAndLink } from '../utils/invitePosterShare';
@@ -33,6 +33,7 @@ const EventDetails = () => {
     const [showContactSelector, setShowContactSelector] = useState(false);
     const [showAddGuestModal, setShowAddGuestModal] = useState(false);
     const [sharedGuestId, setSharedGuestId] = useState(null);
+    const [copiedPersonalLinkId, setCopiedPersonalLinkId] = useState(null);
     const [invitingGuest, setInvitingGuest] = useState(null);
     const [addingGuest, setAddingGuest] = useState(false);
     const [deleteConfirmGuest, setDeleteConfirmGuest] = useState(null);
@@ -737,6 +738,37 @@ const EventDetails = () => {
                                             </svg>
                                         </button>
                                     )}
+                                    {/* Copy Personal 1-Tap Guest Link Button */}
+                                    <button
+                                        onClick={() => {
+                                            const personalUrl = getPersonalInviteUrl(id, guest.id);
+                                            navigator.clipboard?.writeText?.(personalUrl).catch(() => {});
+                                            setCopiedPersonalLinkId(guest.id);
+                                            setTimeout(() => setCopiedPersonalLinkId(null), 2000);
+                                        }}
+                                        className="btn btn-secondary"
+                                        style={{
+                                            width: '36px',
+                                            height: '36px',
+                                            padding: '0',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: 'var(--radius-md)',
+                                            color: copiedPersonalLinkId === guest.id ? '#10b981' : undefined,
+                                        }}
+                                        title={
+                                            copiedPersonalLinkId === guest.id
+                                                ? 'Personal link copied!'
+                                                : 'Copy personal 1-tap invite & game link'
+                                        }
+                                    >
+                                        {copiedPersonalLinkId === guest.id ? (
+                                            <CheckCircle2 size={18} />
+                                        ) : (
+                                            <Link2 size={18} />
+                                        )}
+                                    </button>
                                     {/* Generic Share Button */}
                                     <button
                                         onClick={() => handleInviteGuest(guest)}

@@ -103,6 +103,7 @@ const PublicInvitation = () => {
     const [feedbackBanner, setFeedbackBanner] = useState('');
     const [formError, setFormError] = useState('');
     const [editingExtras, setEditingExtras] = useState(false);
+    const [forceNewGuest, setForceNewGuest] = useState(false);
 
     const storageKey = `hosteze_rsvp_guest_${id}`;
     const tokenStorageKey = `hosteze_rsvp_token_${id}`;
@@ -151,6 +152,9 @@ const PublicInvitation = () => {
             if (eventData.currentUserGuest) {
                 setGuest(eventData.currentUserGuest);
                 hydrateGuestForm(eventData.currentUserGuest);
+                if (typeof window !== 'undefined' && eventData.currentUserGuest.id) {
+                    window.localStorage?.setItem?.(storageKey, eventData.currentUserGuest.id);
+                }
             }
         } catch (err) {
             setError('Event not found');
@@ -180,8 +184,9 @@ const PublicInvitation = () => {
         setFormError('');
         try {
             const payload = {
-                guestId: guest?.id && guestToken ? guest.id : undefined,
-                guestToken: guest?.id && guestToken ? guestToken : undefined,
+                guestId: !forceNewGuest && guest?.id && guestToken ? guest.id : undefined,
+                guestToken: !forceNewGuest && guest?.id && guestToken ? guestToken : undefined,
+                forceNewGuest: forceNewGuest || undefined,
                 name: trimmedName || guest?.name,
                 phone: guestPhone.trim() || guest?.phone || undefined,
                 response: activeChoice,
@@ -216,11 +221,15 @@ const PublicInvitation = () => {
             setGuest(savedGuest);
             hydrateGuestForm(savedGuest);
             setEditingExtras(false);
+            setForceNewGuest(false);
 
             if (typeof window !== 'undefined' && savedGuest.id) {
                 window.localStorage?.setItem?.(storageKey, savedGuest.id);
-                if (!urlGuestId) {
-                    setSearchParams({ guest: savedGuest.id }, { replace: true });
+                if (!urlGuestId || forceNewGuest) {
+                    const currentHash = window.location.hash || '';
+                    navigate(`/invite/${id}?guest=${encodeURIComponent(savedGuest.id)}${currentHash}`, {
+                        replace: true,
+                    });
                 }
             }
 
@@ -676,12 +685,37 @@ const PublicInvitation = () => {
                         <p style={{ fontSize: '0.84rem', margin: 0, color: theme.textSecondary }}>
                             {hasCompletedRsvp
                                 ? currentStatus === 'going'
-                                    ? `Confirmed for ${guest.expected_party_size || 1} guest${(guest.expected_party_size || 1) > 1 ? 's' : ''}! 🎉`
+                                    ? `Welcome back, ${guest.name} — confirmed for ${guest.expected_party_size || 1} guest${(guest.expected_party_size || 1) > 1 ? 's' : ''}! 🎉`
                                     : currentStatus === 'maybe'
-                                      ? "You're marked as Maybe 🤔"
-                                      : "You let the host know you can't make it."
+                                      ? `Welcome back, ${guest.name} — marked as Maybe 🤔`
+                                      : `Hi ${guest.name} — you let the host know you can't make it.`
                                 : 'No app download or login needed — RSVP in 10 seconds.'}
                         </p>
+                        {hasCompletedRsvp && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setGuest(null);
+                                    setGuestToken(null);
+                                    setForceNewGuest(true);
+                                    setSelectedChoice('going');
+                                    setGuestName('');
+                                    setGuestPhone('');
+                                }}
+                                style={{
+                                    marginTop: '0.35rem',
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: theme.textSecondary,
+                                    fontSize: '0.74rem',
+                                    textDecoration: 'underline',
+                                    cursor: 'pointer',
+                                    opacity: 0.85,
+                                }}
+                            >
+                                Not {guest.name}? RSVP for someone else on this phone
+                            </button>
+                        )}
                     </div>
 
                     {feedbackBanner && (
@@ -1449,6 +1483,26 @@ const PublicInvitation = () => {
                     guest={guest}
                     guestToken={guestToken}
                     theme={theme}
+                    onGuestIdentified={(identifiedGuest, identifiedToken) => {
+                        if (!identifiedGuest) return;
+                        setGuest(identifiedGuest);
+                        hydrateGuestForm(identifiedGuest);
+                        setForceNewGuest(false);
+                        if (identifiedToken) {
+                            setGuestToken(identifiedToken);
+                        }
+                        if (typeof window !== 'undefined' && identifiedGuest.id) {
+                            window.localStorage?.setItem?.(storageKey, identifiedGuest.id);
+                            if (identifiedToken) {
+                                window.localStorage?.setItem?.(tokenStorageKey, identifiedToken);
+                            }
+                            const currentHash = window.location.hash || '#games';
+                            navigate(
+                                `/invite/${id}?guest=${encodeURIComponent(identifiedGuest.id)}${currentHash}`,
+                                { replace: true }
+                            );
+                        }
+                    }}
                     onRequireRsvp={() => {
                         if (!selectedChoice) {
                             setSelectedChoice('going');
