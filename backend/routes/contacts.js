@@ -1,4 +1,5 @@
 import express from 'express';
+import { v4 as uuidv4 } from 'uuid';
 import { query } from '../db/connection.js';
 import { authMiddleware } from '../server/auth.js';
 
@@ -271,12 +272,12 @@ router.post('/add-to-event/:eventId', authMiddleware, async (req, res) => {
 
             if (existingGuest.rows.length > 0) continue; // Skip if already added
 
-            // Add as guest
+            // Add as guest (explicit UUID primary key required by schema)
             const guestResult = await query(
-                `INSERT INTO guests (event_id, name, phone, email, contact_id, created_at)
-                VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+                `INSERT INTO guests (id, event_id, name, phone, email, contact_id, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
                 RETURNING *`,
-                [eventId, contact.name, contact.phone, contact.email, contact.id]
+                [uuidv4(), eventId, contact.name, contact.phone, contact.email, contact.id]
             );
 
             addedGuests.push(guestResult.rows[0]);

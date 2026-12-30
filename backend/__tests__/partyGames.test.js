@@ -366,5 +366,50 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
             [eventId]
         );
         expect(parseInt(afterCountRes.rows[0].count, 10)).toBe(initialCount + 1);
+
+        // 4. Signed HttpOnly cookie alone authenticates PATCH /extras and allows clearing optional perks
+        const setPerkRes = await request(app)
+            .patch(`/api/public/events/${eventId}/guests/${sidId}/extras`)
+            .set('Cookie', cookiePair)
+            .send({ dietaryRestrictions: 'Vegan', songRequest: 'Jai Ho' });
+        expect(setPerkRes.status).toBe(200);
+        expect(setPerkRes.body.guest.dietary_restrictions).toBe('Vegan');
+        expect(setPerkRes.body.guest.song_request).toBe('Jai Ho');
+
+        const clearPerkRes = await request(app)
+            .patch(`/api/public/events/${eventId}/guests/${sidId}/extras`)
+            .set('Cookie', cookiePair)
+            .send({ dietaryRestrictions: null, songRequest: '' });
+        expect(clearPerkRes.status).toBe(200);
+        expect(clearPerkRes.body.guest.dietary_restrictions).toBeNull();
+        expect(clearPerkRes.body.guest.song_request).toBeNull();
+    });
+
+    it('rejects claims for Tambola prizes disabled by the host', async () => {
+        const customTambola = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({
+                gameType: 'tambola',
+                config: { enabledPrizes: ['full_house'] },
+            });
+        expect(customTambola.status).toBe(201);
+        const customGameId = customTambola.body.game.id;
+
+        const rsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Ananya Verma', response: 'going' });
+        const { id: gId } = rsvp.body.guest;
+        const gTok = rsvp.body.guestToken;
+
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${customGameId}/join`)
+            .send({ guestId: gId, guestToken: gTok });
+
+        const disabledClaim = await request(app)
+            .post(`/api/public/events/${eventId}/games/${customGameId}/claim`)
+            .send({ guestId: gId, guestToken: gTok, prizeKey: 'early_five' });
+        expect(disabledClaim.status).toBe(400);
+        expect(disabledClaim.body.code).toBe('PRIZE_DISABLED');
     });
 });

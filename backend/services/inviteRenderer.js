@@ -435,8 +435,15 @@ export async function renderInviteCardPng(event, { mode = 'og' } = {}) {
     const rawHeadline = design.headline || event.title || 'Special Gathering';
     const headlineLines = wrapLines(rawHeadline, isPoster ? 20 : 28, isPoster ? 3 : 2);
 
-    const formattedDate = event.date
-        ? new Date(event.date).toLocaleDateString('en-US', {
+    const parseSafeDate = (raw) => {
+        if (!raw) return null;
+        const m = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0) : new Date(raw);
+        return Number.isNaN(d.getTime()) ? null : d;
+    };
+    const parsedDateObj = parseSafeDate(event.date);
+    const formattedDate = parsedDateObj
+        ? parsedDateObj.toLocaleDateString('en-US', {
               weekday: 'short',
               month: 'short',
               day: 'numeric',

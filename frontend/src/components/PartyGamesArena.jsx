@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import confetti from 'canvas-confetti';
 import {
     Sparkles,
@@ -56,19 +57,86 @@ function fireGameConfetti() {
     }
 }
 
+const NativeTTS = registerPlugin('NativeTTS');
+
+function copyTextWithFallback(text) {
+    if (!text) return false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+    }
+    if (typeof document !== 'undefined') {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.setAttribute('readonly', '');
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            ta.style.pointerEvents = 'none';
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            return true;
+        } catch {
+            return Boolean(navigator?.clipboard?.writeText);
+        }
+    }
+    return false;
+}
+
+function playFallbackChime() {
+    try {
+        const AudioCtx =
+            typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.14);
+        gain.gain.setValueAtTime(0.14, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.26);
+        setTimeout(() => ctx.close?.().catch?.(() => {}), 350);
+    } catch {
+        // Ignore audio context restrictions
+    }
+}
+
 function speakAnnouncement(text, enabled) {
-    if (!enabled || !text || typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (!enabled || !text) return;
+    const cleanText = String(text).trim();
+    if (!cleanText) return;
+
+    // 1. Native Android/iOS Capacitor TTS bridge (works reliably in Android WebView & over Bluetooth!)
+    if (Capacitor.isNativePlatform()) {
+        NativeTTS.speak({ text: cleanText, rate: 0.96, pitch: 1.04 }).catch(() => {
+            playFallbackChime();
+        });
         return;
     }
-    try {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.rate = 0.96;
-        utter.pitch = 1.04;
-        window.speechSynthesis.speak(utter);
-    } catch {
-        // Ignore speech synthesis errors on unsupported WebViews
+
+    // 2. Standard Web Speech API (Chrome, Safari, Edge, Firefox)
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.resume?.();
+            const utter = new SpeechSynthesisUtterance(cleanText);
+            utter.rate = 0.96;
+            utter.pitch = 1.04;
+            window.speechSynthesis.speak(utter);
+            return;
+        } catch {
+            // Fall through to chime
+        }
     }
+
+    // 3. Fallback pleasant chime if embedded browser lacks speech synthesis
+    playFallbackChime();
 }
 
 /**
@@ -115,10 +183,13 @@ const PartyGamesArena = ({
     const [autoCall, setAutoCall] = useState(false);
 
     // Track last announced numbers/spins/claims so SSE updates trigger voice/confetti exactly once
+    const hydratedGameIdRef = useRef(null);
     const lastSpokenNumberRef = useRef(null);
     const lastClaimKeyRef = useRef(null);
     const lastSpinIdRef = useRef(null);
+    const sseConnectedRef = useRef(false);
     const [wheelRotation, setWheelRotation] = useState(0);
+    const [isWheelSpinning, setIsWheelSpinning] = useState(false);
 
     const accentColor = theme?.accent || '#818cf8';
     const buttonBg = theme?.buttonBg || 'linear-gradient(135deg, #6366f1, #8b5cf6)';
@@ -130,6 +201,14 @@ const PartyGamesArena = ({
     const activeGame =
         games.find((g) => g.id === activeGameId) ||
         games.find((g) => g.status === 'live' || g.status === 'lobby') ||
+        (!isHost
+            ? games.find(
+                  (g) =>
+                      g.status === 'finished' &&
+                      g.updatedAt &&
+                      Date.now() - new Date(g.updatedAt).getTime() < 20 * 60 * 1000
+              )
+            : null) ||
         null;
 
     const getRequestHeaders = (json = false) => {
@@ -199,7 +278,7 @@ const PartyGamesArena = ({
         };
     }, [isHost]);
 
-    // Initial load + Real-Time SSE stream subscription (+ fallback poll)
+    // Initial load + Real-Time SSE stream subscription (merges SSE state directly to avoid N^2 Wi-Fi GET storms!)
     useEffect(() => {
         if (!event?.id) return;
         fetchGamesSnapshot();
@@ -210,57 +289,152 @@ const PartyGamesArena = ({
                 es = new EventSource(
                     `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/stream`
                 );
-                es.addEventListener('games_update', () => {
-                    // Fetch personalized snapshot so Host answers / Guest myPlayer ticket stay hydrated securely
-                    fetchGamesSnapshot();
+                es.onopen = () => {
+                    sseConnectedRef.current = true;
+                };
+                es.onerror = () => {
+                    sseConnectedRef.current = false;
+                };
+                es.addEventListener('games_update', (ev) => {
+                    try {
+                        const incoming = JSON.parse(ev.data);
+                        if (!Array.isArray(incoming?.games)) {
+                            fetchGamesSnapshot();
+                            return;
+                        }
+                        let needsPersonalHydration = false;
+                        setGames((prevGames) =>
+                            incoming.games.map((incGame) => {
+                                const prev = prevGames.find((p) => p.id === incGame.id);
+                                if (!prev) {
+                                    if (isHost || (guest?.id && guestToken)) {
+                                        needsPersonalHydration = true;
+                                    }
+                                    return incGame;
+                                }
+                                // Preserve Host correctIndex on Trivia questions
+                                let mergedState = incGame.state;
+                                if (
+                                    isHost &&
+                                    incGame.gameType === 'trivia' &&
+                                    Array.isArray(prev.state?.questions) &&
+                                    Array.isArray(incGame.state?.questions)
+                                ) {
+                                    mergedState = {
+                                        ...incGame.state,
+                                        questions: incGame.state.questions.map((q, idx) => ({
+                                            ...q,
+                                            correctIndex:
+                                                q.correctIndex ??
+                                                prev.state.questions[idx]?.correctIndex,
+                                        })),
+                                    };
+                                }
+                                // If Trivia transitioned to revealed, refresh once so guest's personal tallied score hydrates
+                                if (
+                                    !isHost &&
+                                    incGame.gameType === 'trivia' &&
+                                    prev.state?.questionStatus !== 'revealed' &&
+                                    incGame.state?.questionStatus === 'revealed' &&
+                                    prev.myPlayer
+                                ) {
+                                    needsPersonalHydration = true;
+                                }
+                                return {
+                                    ...incGame,
+                                    state: mergedState,
+                                    ...(prev.myPlayer ? { myPlayer: prev.myPlayer } : {}),
+                                };
+                            })
+                        );
+                        setActiveGameId(incoming.activeGameId || null);
+                        if (needsPersonalHydration) {
+                            fetchGamesSnapshot();
+                        }
+                    } catch {
+                        fetchGamesSnapshot();
+                    }
                 });
             } catch {
                 es = null;
             }
         }
 
+        // Gentle fallback poll only when SSE isn't active and tab is visible
         const pollTimer = setInterval(() => {
-            fetchGamesSnapshot();
-        }, 7000);
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                return;
+            }
+            if (!sseConnectedRef.current) {
+                fetchGamesSnapshot();
+            }
+        }, 15000);
 
         return () => {
+            sseConnectedRef.current = false;
             clearInterval(pollTimer);
             if (es) es.close();
         };
     }, [event?.id, guest?.id, guestToken]);
 
-    // React to live Tambola calls, Prize Claims, and Wheel Spins
+    // Keep Host screen awake while calling a live game
+    useEffect(() => {
+        if (!isHost || activeGame?.status !== 'live') return;
+        let wakeLockSentinel = null;
+        if (typeof navigator !== 'undefined' && navigator.wakeLock?.request) {
+            navigator.wakeLock
+                .request('screen')
+                .then((s) => {
+                    wakeLockSentinel = s;
+                })
+                .catch(() => {});
+        }
+        return () => {
+            wakeLockSentinel?.release?.().catch?.(() => {});
+        };
+    }, [isHost, activeGame?.id, activeGame?.status]);
+
+    // React to live Tambola calls, Prize Claims, and Wheel Spins (including #1 draw & #1 prize win!)
     useEffect(() => {
         if (!activeGame) return;
+
+        // Record baseline snapshot on initial mount of this game ID so tab switches don't replay old events,
+        // while still announcing the very 1st number & 1st prize win drawn during a live session!
+        const isFirstHydrationForGame = hydratedGameIdRef.current !== activeGame.id;
+        if (isFirstHydrationForGame) {
+            hydratedGameIdRef.current = activeGame.id;
+            lastSpokenNumberRef.current = activeGame.state?.lastNumber
+                ? `${activeGame.id}:${activeGame.state.lastNumber}`
+                : `${activeGame.id}:init`;
+            lastClaimKeyRef.current = activeGame.state?.lastClaimEvent?.claimedAt || 'init';
+            lastSpinIdRef.current = activeGame.state?.lastSpin?.spinId || 'init';
+            return;
+        }
 
         if (activeGame.gameType === 'tambola') {
             const lastNum = activeGame.state?.lastNumber;
             const callout = activeGame.state?.lastCallout;
             if (lastNum && lastSpokenNumberRef.current !== `${activeGame.id}:${lastNum}`) {
-                const hadPrev = lastSpokenNumberRef.current !== null;
                 lastSpokenNumberRef.current = `${activeGame.id}:${lastNum}`;
-                if (hadPrev && isHost && voiceEnabled) {
+                if (isHost && voiceEnabled) {
                     speakAnnouncement(`${callout || `Number ${lastNum}`}`, true);
                 }
             }
 
             const claimEv = activeGame.state?.lastClaimEvent;
             if (claimEv?.claimedAt && lastClaimKeyRef.current !== claimEv.claimedAt) {
-                const hadPrevClaim = lastClaimKeyRef.current !== null;
                 lastClaimKeyRef.current = claimEv.claimedAt;
-                if (hadPrevClaim) {
-                    setAutoCall(false);
-                    fireGameConfetti();
-                    setBannerMsg(`🏆 ${claimEv.winnerName} won ${claimEv.prizeLabel} — Game Paused!`);
-                    if (isHost && voiceEnabled) {
-                        const numsSpoken = Array.isArray(claimEv.verifiedNumbers)
-                            ? `Verified numbers: ${claimEv.verifiedNumbers.join(', ')}.`
-                            : '';
-                        speakAnnouncement(
-                            `Hold the game! ${claimEv.winnerName} has claimed ${claimEv.prizeLabel.replace(/[^\w\s]/g, '')}! ${numsSpoken} Game paused!`,
-                            true
-                        );
-                    }
+                setAutoCall(false);
+                fireGameConfetti();
+                setBannerMsg(`🏆 ${claimEv.winnerName} won ${claimEv.prizeLabel} — Game Paused!`);
+                if (isHost && voiceEnabled) {
+                    const numsSpoken = Array.isArray(claimEv.verifiedNumbers)
+                        ? `Verified numbers: ${claimEv.verifiedNumbers.join(', ')}.`
+                        : '';
+                    speakAnnouncement(
+                        `Hold the game! ${claimEv.winnerName} has claimed ${claimEv.prizeLabel.replace(/[^\w\s]/g, '')}! ${numsSpoken} Game paused!`,
+                        true
+                    );
                 }
             }
         }
@@ -270,6 +444,7 @@ const PartyGamesArena = ({
             const segments = activeGame.state?.segments || [];
             if (spin?.spinId && lastSpinIdRef.current !== spin.spinId && segments.length > 0) {
                 lastSpinIdRef.current = spin.spinId;
+                setIsWheelSpinning(true);
                 const sliceAngle = 360 / segments.length;
                 const targetAngle = 360 - (spin.winnerIndex * sliceAngle + sliceAngle / 2);
                 setWheelRotation((prev) => {
@@ -278,41 +453,66 @@ const PartyGamesArena = ({
                     return nextBase + ((targetAngle - mod + 360) % 360);
                 });
                 setTimeout(() => {
+                    setIsWheelSpinning(false);
                     fireGameConfetti();
                     if (isHost && voiceEnabled) {
-                        speakAnnouncement(`Winner: ${spin.winnerLabel.replace(/[^\w\s!?.,'-]/g, '')}`, true);
+                        speakAnnouncement(
+                            `Winner: ${spin.winnerLabel.replace(/[^\w\s!?.,'-]/g, '')}`,
+                            true
+                        );
                     }
-                }, 2900);
+                }, 3000);
             }
         }
-    }, [activeGame?.id, activeGame?.updatedAt, activeGame?.state?.lastNumber, activeGame?.state?.lastSpin?.spinId]);
+    }, [
+        activeGame?.id,
+        activeGame?.updatedAt,
+        activeGame?.state?.lastNumber,
+        activeGame?.state?.lastClaimEvent?.claimedAt,
+        activeGame?.state?.lastSpin?.spinId,
+    ]);
 
-    // Optional hands-free 8s Tambola Auto-Caller for Host (automatically halts while game is paused!)
+    // Optional hands-free 8s Tambola Auto-Caller for Host (resets timer on manual draws & stops at 90!)
+    const calledCount = activeGame?.state?.calledNumbers?.length || 0;
     useEffect(() => {
         if (
             !isHost ||
             !autoCall ||
+            busyAction ||
             !activeGame ||
             activeGame.gameType !== 'tambola' ||
             activeGame.status !== 'live' ||
-            activeGame.state?.isPaused
+            activeGame.state?.isPaused ||
+            calledCount >= 90
         ) {
+            if (autoCall && calledCount >= 90) {
+                setAutoCall(false);
+            }
             return;
         }
-        const timer = setInterval(() => {
+        const timer = setTimeout(() => {
             handleHostAction('draw_number');
         }, 8000);
-        return () => clearInterval(timer);
-    }, [isHost, autoCall, activeGame?.id, activeGame?.status, activeGame?.state?.isPaused]);
+        return () => clearTimeout(timer);
+    }, [isHost, autoCall, busyAction, activeGame?.id, activeGame?.status, activeGame?.state?.isPaused, calledCount]);
 
-    // Keep pre-party public invitations completely clean when no game has been started yet
-    const hasLiveOrLobbyGame = Boolean(
-        activeGame && (activeGame.status === 'live' || activeGame.status === 'lobby')
+    // Keep pre-party public invitations completely clean when no game has been started yet,
+    // while keeping recently finished games visible for 20 minutes so guests see the Winner Podium!
+    const recentlyFinished =
+        activeGame?.status === 'finished' &&
+        activeGame?.updatedAt &&
+        Date.now() - new Date(activeGame.updatedAt).getTime() < 20 * 60 * 1000;
+    const hasVisibleGuestGame = Boolean(
+        activeGame &&
+            (activeGame.status === 'live' ||
+                activeGame.status === 'lobby' ||
+                recentlyFinished ||
+                activeGame.myPlayer)
     );
     const urlWantsGames =
         typeof window !== 'undefined' && window.location?.hash === '#games';
 
-    if (!isHost && !hasLiveOrLobbyGame && !urlWantsGames) {
+    if (!isHost && !hasVisibleGuestGame && !urlWantsGames) {
         return null;
     }
 
@@ -414,6 +614,22 @@ const PartyGamesArena = ({
             );
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Action failed');
+            // Speak immediately from tap response on draw_number so mobile audio policies never mute it!
+            if (
+                action === 'draw_number' &&
+                data.game?.state?.lastNumber &&
+                isHost &&
+                voiceEnabled
+            ) {
+                const numKey = `${data.game.id}:${data.game.state.lastNumber}`;
+                if (lastSpokenNumberRef.current !== numKey) {
+                    lastSpokenNumberRef.current = numKey;
+                    speakAnnouncement(
+                        data.game.state.lastCallout || `Number ${data.game.state.lastNumber}`,
+                        true
+                    );
+                }
+            }
             await fetchGamesSnapshot();
         } catch (err) {
             setErrorMsg(err.message);
@@ -612,7 +828,7 @@ const PartyGamesArena = ({
     };
 
     const handleCopyGameLink = () => {
-        navigator.clipboard?.writeText?.(gameRoomUrl).catch(() => {});
+        copyTextWithFallback(gameRoomUrl);
         setCopiedLink(true);
         setTimeout(() => setCopiedLink(false), 2000);
     };
@@ -852,9 +1068,7 @@ const PartyGamesArena = ({
                                         <button
                                             type="button"
                                             onClick={() => {
-                                                navigator.clipboard
-                                                    ?.writeText?.(personalGameUrl)
-                                                    .catch(() => {});
+                                                copyTextWithFallback(personalGameUrl);
                                                 setCopiedGuestLinkId(g.id);
                                                 setTimeout(() => setCopiedGuestLinkId(null), 1800);
                                             }}
@@ -1897,7 +2111,7 @@ const PartyGamesArena = ({
                         <div style={{ textAlign: 'center' }}>
                             {renderWheelSvg(activeGame.state?.segments || [])}
 
-                            {activeGame.state?.lastSpin && (
+                            {activeGame.state?.lastSpin && !isWheelSpinning && (
                                 <div
                                     style={{
                                         margin: '0.75rem auto 0',
@@ -1927,6 +2141,18 @@ const PartyGamesArena = ({
                                     >
                                         {activeGame.state.lastSpin.winnerLabel}
                                     </div>
+                                </div>
+                            )}
+                            {isWheelSpinning && (
+                                <div
+                                    style={{
+                                        marginTop: '0.75rem',
+                                        fontSize: '0.88rem',
+                                        fontWeight: 800,
+                                        color: '#facc15',
+                                    }}
+                                >
+                                    🎡 Spinning the wheel…
                                 </div>
                             )}
 

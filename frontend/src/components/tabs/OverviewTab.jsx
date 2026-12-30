@@ -7,7 +7,7 @@ import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
 import GenerateInviteModal from '../GenerateInviteModal';
 import EditEventModal from '../EditEventModal';
-import { getInviteTheme, getGroupInviteUrl, formatCleanVenueLine } from '../../utils/inviteThemes';
+import { getInviteTheme, getGroupInviteUrl, formatCleanVenueLine, parseLocalEventDate } from '../../utils/inviteThemes';
 import { shareInvitePosterAndLink } from '../../utils/invitePosterShare';
 import CategoryTourWrapper from '../tours/CategoryTourWrapper';
 import { formatCurrency } from '../../utils/currencyUtils';
@@ -98,16 +98,20 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
         }, [event.id]);
 
         const totalParticipants = (event.guests?.length || 0) + 1; // +1 for organizer
-        const eventDate = event.date ? new Date(event.date) : null;
+        const eventDate = parseLocalEventDate(event.date);
         const today = new Date();
-        const daysUntil = eventDate ? Math.ceil((eventDate - today) / (1000 * 60 * 60 * 24)) : null;
+        today.setHours(0, 0, 0, 0);
+        if (eventDate) eventDate.setHours(0, 0, 0, 0);
+        const daysUntil = eventDate ? Math.round((eventDate - today) / (1000 * 60 * 60 * 24)) : null;
 
         // Calculate trip duration
         let tripDuration = 1;
         if (event.end_date && event.date) {
-            const start = new Date(event.date);
-            const end = new Date(event.end_date);
-            tripDuration = Math.ceil((end - start) / (1000 * 60 * 60 * 24)) + 1;
+            const start = parseLocalEventDate(event.date);
+            const end = parseLocalEventDate(event.end_date);
+            if (start && end) {
+                tripDuration = Math.max(1, Math.round((end - start) / (1000 * 60 * 60 * 24)) + 1);
+            }
         }
 
         const sharedQuickActions = [
@@ -273,6 +277,10 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
         0
     );
     const checkedInGuests = guestList.filter(g => g.attended);
+    const checkedInHeadcount = checkedInGuests.reduce(
+        (sum, g) => sum + Math.max(1, parseInt(g.actual_party_size || g.attended_count || g.attendedCount || 1, 10) || 1),
+        0
+    );
     const declinedRSVP = guestList.filter(g => g.rsvp_status === 'declined' || g.rsvp === false).length;
 
     const activeGuests = guestList.filter(g => g.rsvp_status !== 'declined' && g.rsvp !== false);
@@ -313,11 +321,14 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
     const pendingTasks = event.tasks?.filter(t => t.status === 'pending') || [];
 
     // Countdown
-    const eventDate = event.date ? new Date(event.date) : null;
+    const eventDate = parseLocalEventDate(event.date);
     const today = new Date();
-    const daysUntil = eventDate ? Math.ceil((eventDate - today) / (1000 * 60 * 60 * 24)) : null;
+    today.setHours(0, 0, 0, 0);
+    if (eventDate) eventDate.setHours(0, 0, 0, 0);
+    const daysUntil = eventDate ? Math.round((eventDate - today) / (1000 * 60 * 60 * 24)) : null;
 
-    const attendanceRate = totalGuests > 0 ? Math.round((checkedInGuests.length / totalGuests) * 100) : 0;
+    const attendanceDenominator = confirmedHeadcount > 0 ? confirmedHeadcount : totalGuests;
+    const attendanceRate = attendanceDenominator > 0 ? Math.min(100, Math.round((checkedInHeadcount / attendanceDenominator) * 100)) : 0;
 
     return (
         <div className="event-tab-page">
@@ -363,8 +374,8 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                 <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 12, fontSize: '15px', color: 'var(--text-secondary)' }}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                         <Clock size={16} className="text-tertiary" />
-                        {event.date
-                            ? new Date(event.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+                        {eventDate
+                            ? eventDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
                             : 'Date TBD'}
                         {(event.time || event.data?.time) ? ` • ${event.time || event.data?.time}` : ''}
                     </span>
@@ -728,11 +739,16 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                                             .join('\n');
                                         try {
                                             await navigator.clipboard.writeText(text);
-                                            setCopiedPlaylist(true);
-                                            setTimeout(() => setCopiedPlaylist(false), 2200);
                                         } catch {
-                                            // Ignore
+                                            const ta = document.createElement('textarea');
+                                            ta.value = text;
+                                            document.body.appendChild(ta);
+                                            ta.select();
+                                            document.execCommand('copy');
+                                            document.body.removeChild(ta);
                                         }
+                                        setCopiedPlaylist(true);
+                                        setTimeout(() => setCopiedPlaylist(false), 2200);
                                     }}
                                     style={{
                                         padding: '3px 10px',
@@ -881,7 +897,7 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                 <div className="stats-card" style={{ alignItems: 'flex-start', textAlign: 'left' }}>
                     <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 4 }}>Checked In</div>
                     <div style={{ display: 'flex', alignItems: 'baseline', gap: 4 }}>
-                        <span style={{ fontSize: 24, fontWeight: 700, color: 'var(--text-primary)' }}>{checkedInGuests.length}</span>
+                        <span style={{ fontSize: 24, fontWeight: 700, color: 'var(--text-primary)' }}>{checkedInHeadcount}</span>
                         <span style={{ fontSize: 12, color: '#10b981', fontWeight: 600 }}>{attendanceRate}%</span>
                     </div>
                     <div style={{ width: '100%', height: 4, background: 'var(--bg-tertiary)', borderRadius: 2, marginTop: 8, overflow: 'hidden' }}>

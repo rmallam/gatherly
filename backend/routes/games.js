@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { v4 as uuidv4 } from 'uuid';
-import { query } from '../db/connection.js';
+import { query, transaction } from '../db/connection.js';
 import { authMiddleware } from '../server/auth.js';
 import { generatePartyTriviaQuestions } from '../services/geminiService.js';
 import {
@@ -22,14 +22,14 @@ const MAX_SSE_CLIENTS_PER_EVENT = 180;
 
 const gameActionLimiter = rateLimit({
     windowMs: 5 * 60 * 1000,
-    max: 180,
+    max: 900,
     skip: () => process.env.NODE_ENV === 'test',
     message: { error: 'Too many game actions from this network. Please wait a moment.' },
 });
 
 const gameReadLimiter = rateLimit({
     windowMs: 5 * 60 * 1000,
-    max: 240,
+    max: 1800,
     skip: () => process.env.NODE_ENV === 'test',
     message: { error: 'Too many game refresh requests. Please wait a moment.' },
 });
@@ -282,7 +282,7 @@ async function ensureGamesTables() {
     await query(`
         CREATE TABLE IF NOT EXISTS event_party_games (
             id UUID PRIMARY KEY,
-            event_id UUID NOT NULL,
+            event_id UUID NOT NULL REFERENCES events(id) ON DELETE CASCADE,
             game_type VARCHAR(32) NOT NULL,
             title VARCHAR(160) NOT NULL,
             status VARCHAR(24) NOT NULL DEFAULT 'lobby',
@@ -292,7 +292,7 @@ async function ensureGamesTables() {
         );
         CREATE TABLE IF NOT EXISTS event_party_game_players (
             id UUID PRIMARY KEY,
-            game_id UUID NOT NULL,
+            game_id UUID NOT NULL REFERENCES event_party_games(id) ON DELETE CASCADE,
             event_id UUID NOT NULL,
             guest_id UUID NOT NULL,
             display_name VARCHAR(80) NOT NULL,
@@ -637,12 +637,13 @@ async function buildEventGamesPayload(eventId, { isHost = false, verifiedGuestId
     };
 }
 
-async function tallyTriviaQuestionScores(gameId, state) {
+async function tallyTriviaQuestionScores(gameId, state, dbRunner = query) {
     const qIdx = state?.currentQuestionIndex;
     const question = (state?.questions || [])[qIdx];
     if (!Number.isInteger(qIdx) || !question) return;
 
-    const playersRes = await query(
+    const runQuery = typeof dbRunner === 'function' ? dbRunner : (t, p) => dbRunner.query(t, p);
+    const playersRes = await runQuery(
         'SELECT * FROM event_party_game_players WHERE game_id = $1',
         [gameId]
     );
@@ -667,7 +668,7 @@ async function tallyTriviaQuestionScores(gameId, state) {
             earnedPoints,
             tallied: true,
         };
-        await query(
+        await runQuery(
             'UPDATE event_party_game_players SET marked = $1, score = COALESCE(score, 0) + $2 WHERE id = $3',
             [JSON.stringify(answersMap), earnedPoints, player.id]
         );
@@ -842,7 +843,16 @@ router.post('/events/:eventId/games', authMiddleware, async (req, res) => {
             return res.status(400).json({ error: 'Invalid gameType. Choose tambola, trivia, or wheel.' });
         }
 
-        // Auto-finish any older live/lobby game so there is one clear spotlight game on guests' phones
+        // Tally any open Trivia question on older live games before auto-finishing them
+        const prevLiveRes = await query(
+            `SELECT * FROM event_party_games WHERE event_id = $1 AND status IN ('lobby', 'live')`,
+            [eventId]
+        );
+        for (const oldGame of prevLiveRes.rows) {
+            if (oldGame.game_type === 'trivia' && oldGame.state?.questionStatus === 'open') {
+                await tallyTriviaQuestionScores(oldGame.id, oldGame.state);
+            }
+        }
         await query(
             `UPDATE event_party_games
              SET status = 'finished', updated_at = CURRENT_TIMESTAMP
@@ -897,9 +907,9 @@ router.post('/events/:eventId/games', authMiddleware, async (req, res) => {
             initialState = {
                 packId: pack ? pack.id : 'custom',
                 questions: cleanQuestions,
-                currentQuestionIndex: 0,
-                questionStatus: 'open',
-                questionOpenedAt: Date.now(),
+                currentQuestionIndex: initialStatus === 'lobby' ? -1 : 0,
+                questionStatus: initialStatus === 'lobby' ? 'waiting' : 'open',
+                questionOpenedAt: initialStatus === 'lobby' ? null : Date.now(),
             };
         } else if (gameType === 'wheel') {
             const wheelMode = config.wheelMode === 'dares' ? 'dares' : 'guests';
@@ -968,139 +978,171 @@ router.post('/events/:eventId/games/:gameId/action', authMiddleware, async (req,
         const eventRow = await requireEventManager(req, res, eventId);
         if (!eventRow) return;
 
-        const gameRes = await query(
-            'SELECT * FROM event_party_games WHERE id = $1 AND event_id = $2',
-            [gameId, eventId]
-        );
-        if (gameRes.rows.length === 0) {
-            return res.status(404).json({ error: 'Game not found' });
-        }
-
-        const game = gameRes.rows[0];
-        const state = { ...(game.state || {}) };
-        let nextStatus = game.status;
         const { action } = req.body || {};
-
-        if (action === 'start') {
-            nextStatus = 'live';
-            if (game.game_type === 'trivia' && (state.currentQuestionIndex ?? -1) < 0) {
-                state.currentQuestionIndex = 0;
-                state.questionStatus = 'open';
-                state.questionOpenedAt = Date.now();
-            }
-        } else if (action === 'finish') {
-            if (game.game_type === 'trivia' && state.questionStatus === 'open') {
-                await tallyTriviaQuestionScores(gameId, state);
-                state.questionStatus = 'revealed';
-            }
-            nextStatus = 'finished';
-        } else if (action === 'delete') {
+        if (action === 'delete') {
+            await query('DELETE FROM event_party_game_players WHERE game_id = $1', [gameId]);
             await query('DELETE FROM event_party_games WHERE id = $1 AND event_id = $2', [
                 gameId,
                 eventId,
             ]);
             await broadcastGamesSnapshot(eventId);
             return res.json({ success: true, deletedId: gameId });
-        } else if (action === 'pause_game') {
-            state.isPaused = true;
-            state.pauseReason =
-                sanitizeText(req.body?.reason, 120) || 'Game paused by Host for discussion';
-        } else if (action === 'resume_game') {
-            state.isPaused = false;
-            state.pauseReason = null;
-            state.activeAnnouncement = null;
-        } else if (game.game_type === 'tambola' && action === 'draw_number') {
-            if (nextStatus === 'finished') {
-                return res.status(400).json({ error: 'This Tambola round has already finished.' });
-            }
-            if (state.isPaused) {
-                return res.status(400).json({
-                    error: 'Game is currently paused! Tap Resume Calling when ready.',
-                    code: 'GAME_PAUSED',
-                });
-            }
-            nextStatus = 'live';
-            const called = Array.isArray(state.calledNumbers) ? [...state.calledNumbers] : [];
-            const calledSet = new Set(called);
-            const uncalled = [];
-            for (let n = 1; n <= 90; n += 1) {
-                if (!calledSet.has(n)) uncalled.push(n);
-            }
-            if (uncalled.length === 0) {
-                nextStatus = 'finished';
-            } else {
-                const picked = uncalled[crypto.randomInt(0, uncalled.length)];
-                called.push(picked);
-                state.calledNumbers = called;
-            }
-        } else if (game.game_type === 'trivia' && action === 'reveal_answer') {
-            await tallyTriviaQuestionScores(gameId, state);
-            state.questionStatus = 'revealed';
-        } else if (game.game_type === 'trivia' && action === 'next_question') {
-            if (state.questionStatus === 'open') {
-                await tallyTriviaQuestionScores(gameId, state);
-            }
-            const questions = Array.isArray(state.questions) ? state.questions : [];
-            const nextIdx = (Number.isInteger(state.currentQuestionIndex) ? state.currentQuestionIndex : -1) + 1;
-            if (nextIdx >= questions.length) {
-                nextStatus = 'finished';
-                state.questionStatus = 'revealed';
-            } else {
-                nextStatus = 'live';
-                state.currentQuestionIndex = nextIdx;
-                state.questionStatus = 'open';
-                state.questionOpenedAt = Date.now();
-            }
-        } else if (game.game_type === 'wheel' && action === 'spin_wheel') {
-            let segments = Array.isArray(state.segments) ? [...state.segments] : [];
-            if (
-                state.removeWinnerOnSpin &&
-                state.lastSpin?.winnerLabel &&
-                segments.length > 2
-            ) {
-                const prevIdx = segments.indexOf(state.lastSpin.winnerLabel);
-                if (prevIdx !== -1) {
-                    segments.splice(prevIdx, 1);
-                }
-            }
-            if (segments.length === 0) {
-                return res.status(400).json({ error: 'No items remaining on the wheel!' });
-            }
-            const winnerIndex = crypto.randomInt(0, segments.length);
-            const winnerLabel = segments[winnerIndex];
-            const spinRecord = {
-                spinId: uuidv4().slice(0, 8),
-                winnerIndex,
-                winnerLabel,
-                spunAt: new Date().toISOString(),
-            };
-            state.segments = segments;
-            state.lastSpin = spinRecord;
-            state.spinHistory = [spinRecord, ...(Array.isArray(state.spinHistory) ? state.spinHistory : [])].slice(
-                0,
-                20
-            );
-            nextStatus = 'live';
-        } else {
-            return res.status(400).json({ error: 'Unsupported game action' });
         }
 
-        const updatedRes = await query(
-            `UPDATE event_party_games
-             SET status = $1, state = $2, updated_at = CURRENT_TIMESTAMP
-             WHERE id = $3 AND event_id = $4
-             RETURNING *`,
-            [nextStatus, JSON.stringify(state), gameId, eventId]
-        );
-        const playersRes = await query(
-            'SELECT * FROM event_party_game_players WHERE game_id = $1',
-            [gameId]
-        );
+        const txResult = await transaction(async (client) => {
+            const gameRes = await client.query(
+                'SELECT * FROM event_party_games WHERE id = $1 AND event_id = $2 FOR UPDATE',
+                [gameId, eventId]
+            );
+            if (gameRes.rows.length === 0) {
+                return { status: 404, body: { error: 'Game not found' } };
+            }
+
+            const game = gameRes.rows[0];
+            const state = { ...(game.state || {}) };
+            let nextStatus = game.status;
+
+            if (action === 'start') {
+                nextStatus = 'live';
+                if (game.game_type === 'trivia') {
+                    if ((state.currentQuestionIndex ?? -1) < 0) {
+                        state.currentQuestionIndex = 0;
+                    }
+                    state.questionStatus = 'open';
+                    state.questionOpenedAt = Date.now();
+                }
+            } else if (action === 'finish') {
+                if (game.game_type === 'trivia' && state.questionStatus === 'open') {
+                    await tallyTriviaQuestionScores(gameId, state, client);
+                    state.questionStatus = 'revealed';
+                }
+                state.isPaused = false;
+                nextStatus = 'finished';
+            } else if (action === 'pause_game') {
+                state.isPaused = true;
+                state.pauseReason =
+                    sanitizeText(req.body?.reason, 120) || 'Game paused by Host for discussion';
+            } else if (action === 'resume_game') {
+                state.isPaused = false;
+                state.pauseReason = null;
+                state.activeAnnouncement = null;
+            } else if (game.game_type === 'tambola' && action === 'draw_number') {
+                if (nextStatus === 'finished') {
+                    return {
+                        status: 400,
+                        body: { error: 'This Tambola round has already finished.' },
+                    };
+                }
+                if (state.isPaused) {
+                    return {
+                        status: 400,
+                        body: {
+                            error: 'Game is currently paused! Tap Resume Calling when ready.',
+                            code: 'GAME_PAUSED',
+                        },
+                    };
+                }
+                nextStatus = 'live';
+                const called = Array.isArray(state.calledNumbers) ? [...state.calledNumbers] : [];
+                const calledSet = new Set(called);
+                const uncalled = [];
+                for (let n = 1; n <= 90; n += 1) {
+                    if (!calledSet.has(n)) uncalled.push(n);
+                }
+                if (uncalled.length === 0) {
+                    nextStatus = 'finished';
+                } else {
+                    const picked = uncalled[crypto.randomInt(0, uncalled.length)];
+                    called.push(picked);
+                    state.calledNumbers = called;
+                }
+            } else if (game.game_type === 'trivia' && action === 'reveal_answer') {
+                if (state.questionStatus === 'open') {
+                    await tallyTriviaQuestionScores(gameId, state, client);
+                }
+                state.questionStatus = 'revealed';
+            } else if (game.game_type === 'trivia' && action === 'next_question') {
+                if (state.questionStatus === 'open') {
+                    await tallyTriviaQuestionScores(gameId, state, client);
+                }
+                const questions = Array.isArray(state.questions) ? state.questions : [];
+                const nextIdx =
+                    (Number.isInteger(state.currentQuestionIndex)
+                        ? state.currentQuestionIndex
+                        : -1) + 1;
+                if (nextIdx >= questions.length) {
+                    nextStatus = 'finished';
+                    state.questionStatus = 'revealed';
+                } else {
+                    nextStatus = 'live';
+                    state.currentQuestionIndex = nextIdx;
+                    state.questionStatus = 'open';
+                    state.questionOpenedAt = Date.now();
+                }
+            } else if (game.game_type === 'wheel' && action === 'spin_wheel') {
+                let segments = Array.isArray(state.segments) ? [...state.segments] : [];
+                if (
+                    state.removeWinnerOnSpin &&
+                    state.lastSpin?.winnerLabel &&
+                    segments.length > 1
+                ) {
+                    const exactIdx =
+                        Number.isInteger(state.lastSpin.winnerIndex) &&
+                        segments[state.lastSpin.winnerIndex] === state.lastSpin.winnerLabel
+                            ? state.lastSpin.winnerIndex
+                            : segments.indexOf(state.lastSpin.winnerLabel);
+                    if (exactIdx !== -1) {
+                        segments.splice(exactIdx, 1);
+                    }
+                }
+                if (segments.length === 0) {
+                    return { status: 400, body: { error: 'No items remaining on the wheel!' } };
+                }
+                const winnerIndex = crypto.randomInt(0, segments.length);
+                const winnerLabel = segments[winnerIndex];
+                const spinRecord = {
+                    spinId: uuidv4().slice(0, 8),
+                    winnerIndex,
+                    winnerLabel,
+                    spunAt: new Date().toISOString(),
+                };
+                state.segments = segments;
+                state.lastSpin = spinRecord;
+                state.spinHistory = [
+                    spinRecord,
+                    ...(Array.isArray(state.spinHistory) ? state.spinHistory : []),
+                ].slice(0, 20);
+                nextStatus = 'live';
+            } else {
+                return { status: 400, body: { error: 'Unsupported game action' } };
+            }
+
+            const updatedRes = await client.query(
+                `UPDATE event_party_games
+                 SET status = $1, state = $2, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = $3 AND event_id = $4
+                 RETURNING *`,
+                [nextStatus, JSON.stringify(state), gameId, eventId]
+            );
+            const playersRes = await client.query(
+                'SELECT * FROM event_party_game_players WHERE game_id = $1',
+                [gameId]
+            );
+            return {
+                status: 200,
+                updatedRow: updatedRes.rows[0],
+                players: playersRes.rows,
+            };
+        });
+
+        if (txResult.status !== 200) {
+            return res.status(txResult.status).json(txResult.body);
+        }
 
         await broadcastGamesSnapshot(eventId);
         res.json({
             success: true,
-            game: sanitizeGameForViewer(updatedRes.rows[0], playersRes.rows, { isHost: true }),
+            game: sanitizeGameForViewer(txResult.updatedRow, txResult.players, { isHost: true }),
         });
     } catch (err) {
         console.error('[GAMES-ACTION] Error:', err);
@@ -1195,10 +1237,12 @@ router.post(
             if (existingPlayerRes.rows.length === 0) {
                 const ticket = game.game_type === 'tambola' ? generateTambolaTicket() : null;
                 const initialMarked = game.game_type === 'trivia' ? {} : [];
-                await query(
+                const insRes = await query(
                     `INSERT INTO event_party_game_players (
                         id, game_id, event_id, guest_id, display_name, ticket, marked, score
-                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0)`,
+                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0)
+                     ON CONFLICT (game_id, guest_id) DO NOTHING
+                     RETURNING id`,
                     [
                         uuidv4(),
                         gameId,
@@ -1209,7 +1253,9 @@ router.post(
                         JSON.stringify(initialMarked),
                     ]
                 );
-                await broadcastGamesSnapshot(eventId);
+                if (insRes.rows.length > 0) {
+                    await broadcastGamesSnapshot(eventId);
+                }
             }
 
             const playersRes = await query(
@@ -1297,111 +1343,145 @@ router.post(
                 return res.status(400).json({ error: 'Invalid Tambola prize category' });
             }
 
-            const gameRes = await query(
-                'SELECT * FROM event_party_games WHERE id = $1 AND event_id = $2',
-                [gameId, eventId]
-            );
-            if (gameRes.rows.length === 0) {
-                return res.status(404).json({ error: 'Game not found' });
-            }
-            const game = gameRes.rows[0];
-            if (game.game_type !== 'tambola' || game.status !== 'live') {
-                return res.status(400).json({ error: 'Tambola game is not currently live.' });
-            }
+            const claimTx = await transaction(async (client) => {
+                const gameRes = await client.query(
+                    'SELECT * FROM event_party_games WHERE id = $1 AND event_id = $2 FOR UPDATE',
+                    [gameId, eventId]
+                );
+                if (gameRes.rows.length === 0) {
+                    return { status: 404, body: { error: 'Game not found' } };
+                }
+                const game = gameRes.rows[0];
+                if (game.game_type !== 'tambola' || game.status !== 'live') {
+                    return { status: 400, body: { error: 'Tambola game is not currently live.' } };
+                }
 
-            const state = { ...(game.state || {}) };
-            const prizes = { ...(state.prizes || {}) };
-            if (prizes[prizeKey]) {
-                return res.status(409).json({
-                    error: `${prizeDef.label} was already won by ${prizes[prizeKey].winnerName}!`,
-                    alreadyClaimed: true,
-                    winner: prizes[prizeKey],
-                });
-            }
+                const state = { ...(game.state || {}) };
+                const enabled = state.enabledPrizes || TAMBOLA_PRIZE_DEFS.map((p) => p.key);
+                if (!enabled.includes(prizeKey)) {
+                    return {
+                        status: 400,
+                        body: {
+                            error: 'This prize category is not enabled for this round.',
+                            code: 'PRIZE_DISABLED',
+                        },
+                    };
+                }
 
-            const playerRes = await query(
-                'SELECT * FROM event_party_game_players WHERE game_id = $1 AND guest_id = $2',
-                [gameId, guest.id]
-            );
-            if (playerRes.rows.length === 0) {
-                return res.status(404).json({ error: 'Join the game first to claim a prize.' });
-            }
-            const player = playerRes.rows[0];
+                const prizes = { ...(state.prizes || {}) };
+                if (prizes[prizeKey]) {
+                    return {
+                        status: 409,
+                        body: {
+                            error: `${prizeDef.label} was already won by ${prizes[prizeKey].winnerName}!`,
+                            alreadyClaimed: true,
+                            winner: prizes[prizeKey],
+                        },
+                    };
+                }
 
-            const verification = verifyTambolaPrizeClaim(
-                player.ticket,
-                state.calledNumbers || [],
-                prizeKey
-            );
+                const playerRes = await client.query(
+                    'SELECT * FROM event_party_game_players WHERE game_id = $1 AND guest_id = $2',
+                    [gameId, guest.id]
+                );
+                if (playerRes.rows.length === 0) {
+                    return { status: 404, body: { error: 'Join the game first to claim a prize.' } };
+                }
+                const player = playerRes.rows[0];
 
-            if (!verification.valid) {
-                return res.status(200).json({
-                    success: false,
-                    valid: false,
-                    bogey: true,
-                    hitCount: verification.hitCount,
-                    requiredCount: verification.requiredCount,
-                    missingCount: verification.missingCount,
+                const verification = verifyTambolaPrizeClaim(
+                    player.ticket,
+                    state.calledNumbers || [],
+                    prizeKey
+                );
+
+                if (!verification.valid) {
+                    return {
+                        status: 200,
+                        isBogey: true,
+                        body: {
+                            success: false,
+                            valid: false,
+                            bogey: true,
+                            hitCount: verification.hitCount,
+                            requiredCount: verification.requiredCount,
+                            missingCount: verification.missingCount,
+                            verifiedNumbers: verification.verifiedNumbers,
+                            message: `Oops — Bogey! Server checked your ticket against called numbers: ${verification.hitCount}/${verification.requiredCount} matched (${verification.missingCount} not called yet).`,
+                        },
+                    };
+                }
+
+                const winnerRecord = {
+                    prizeKey,
+                    prizeLabel: prizeDef.label,
+                    winnerName: player.display_name,
+                    playerKey: publicAttendeeKey(eventId, guest.id),
                     verifiedNumbers: verification.verifiedNumbers,
-                    message: `Oops — Bogey! Server checked your ticket against called numbers: ${verification.hitCount}/${verification.requiredCount} matched (${verification.missingCount} not called yet).`,
-                });
+                    totalCalledAtWin: (state.calledNumbers || []).length,
+                    claimedAt: new Date().toISOString(),
+                };
+                prizes[prizeKey] = winnerRecord;
+                state.prizes = prizes;
+                state.lastClaimEvent = winnerRecord;
+                state.activeAnnouncement = {
+                    id: uuidv4().slice(0, 8),
+                    type: 'prize_won',
+                    ...winnerRecord,
+                };
+
+                const bonusPoints = prizeKey === 'full_house' ? 500 : 200;
+                await client.query(
+                    'UPDATE event_party_game_players SET score = COALESCE(score, 0) + $1 WHERE id = $2',
+                    [bonusPoints, player.id]
+                );
+
+                let nextStatus = game.status;
+                if (enabled.every((k) => Boolean(prizes[k]))) {
+                    nextStatus = 'finished';
+                    state.isPaused = false;
+                    state.pauseReason = null;
+                } else {
+                    state.isPaused = true;
+                    state.pauseReason = `${player.display_name} claimed ${prizeDef.label}!`;
+                }
+
+                const updatedGameRes = await client.query(
+                    `UPDATE event_party_games
+                     SET status = $1, state = $2, updated_at = CURRENT_TIMESTAMP
+                     WHERE id = $3 AND event_id = $4
+                     RETURNING *`,
+                    [nextStatus, JSON.stringify(state), gameId, eventId]
+                );
+                const allPlayersRes = await client.query(
+                    'SELECT * FROM event_party_game_players WHERE game_id = $1',
+                    [gameId]
+                );
+
+                return {
+                    status: 200,
+                    isBogey: false,
+                    winnerRecord,
+                    playerDisplayName: player.display_name,
+                    updatedRow: updatedGameRes.rows[0],
+                    allPlayers: allPlayersRes.rows,
+                };
+            });
+
+            if (claimTx.status !== 200) {
+                return res.status(claimTx.status).json(claimTx.body);
             }
-
-            const winnerRecord = {
-                prizeKey,
-                prizeLabel: prizeDef.label,
-                winnerName: player.display_name,
-                playerKey: publicAttendeeKey(eventId, guest.id),
-                verifiedNumbers: verification.verifiedNumbers,
-                totalCalledAtWin: (state.calledNumbers || []).length,
-                claimedAt: new Date().toISOString(),
-            };
-            prizes[prizeKey] = winnerRecord;
-            state.prizes = prizes;
-            state.lastClaimEvent = winnerRecord;
-            state.activeAnnouncement = {
-                id: uuidv4().slice(0, 8),
-                type: 'prize_won',
-                ...winnerRecord,
-            };
-
-            const bonusPoints = prizeKey === 'full_house' ? 500 : 200;
-            await query(
-                'UPDATE event_party_game_players SET score = COALESCE(score, 0) + $1 WHERE id = $2',
-                [bonusPoints, player.id]
-            );
-
-            let nextStatus = game.status;
-            const enabled = state.enabledPrizes || TAMBOLA_PRIZE_DEFS.map((p) => p.key);
-            if (enabled.every((k) => Boolean(prizes[k]))) {
-                nextStatus = 'finished';
-                state.isPaused = false;
-                state.pauseReason = null;
-            } else {
-                // Auto-pause the live game so the host and room can celebrate & verify on screen!
-                state.isPaused = true;
-                state.pauseReason = `${player.display_name} claimed ${prizeDef.label}!`;
+            if (claimTx.isBogey) {
+                return res.status(200).json(claimTx.body);
             }
-
-            const updatedGameRes = await query(
-                `UPDATE event_party_games
-                 SET status = $1, state = $2, updated_at = CURRENT_TIMESTAMP
-                 WHERE id = $3 AND event_id = $4
-                 RETURNING *`,
-                [nextStatus, JSON.stringify(state), gameId, eventId]
-            );
-            const allPlayersRes = await query(
-                'SELECT * FROM event_party_game_players WHERE game_id = $1',
-                [gameId]
-            );
 
             await broadcastGamesSnapshot(eventId);
             res.json({
                 success: true,
                 valid: true,
-                winner: winnerRecord,
-                message: `🎉 WINNER! ${player.display_name} claimed ${prizeDef.label}!`,
-                game: sanitizeGameForViewer(updatedGameRes.rows[0], allPlayersRes.rows, {
+                winner: claimTx.winnerRecord,
+                message: `🎉 WINNER! ${claimTx.playerDisplayName} claimed ${prizeDef.label}!`,
+                game: sanitizeGameForViewer(claimTx.updatedRow, claimTx.allPlayers, {
                     isHost: false,
                     verifiedGuestId: guest.id,
                 }),
@@ -1460,7 +1540,8 @@ router.post(
                 await query(
                     `INSERT INTO event_party_game_players (
                         id, game_id, event_id, guest_id, display_name, marked, score
-                     ) VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 0)`,
+                     ) VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, 0)
+                     ON CONFLICT (game_id, guest_id) DO NOTHING`,
                     [uuidv4(), gameId, eventId, guest.id, formatPrivacySafeDisplayName(guest.name)]
                 );
                 playerRes = await query(

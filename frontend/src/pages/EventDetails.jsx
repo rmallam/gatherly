@@ -77,10 +77,14 @@ const EventDetails = () => {
             return;
         }
 
+        // Strip leading trunk 0s when combining with international dialing code
+        const cleanLocalDigits = newGuest.phone.trim().replace(/\D/g, '').replace(/^0+/, '');
+        const fullPhone = cleanLocalDigits ? `${guestCountryCode}${cleanLocalDigits}` : null;
+
         // Check for duplicates
         const isDuplicate = (event.guests || []).filter(Boolean).some(g =>
             g.name && g.name.toLowerCase() === newGuest.name.trim().toLowerCase() &&
-            (!newGuest.phone || g.phone === newGuest.phone)
+            (!fullPhone || g.phone === fullPhone)
         );
 
         if (isDuplicate) {
@@ -92,7 +96,7 @@ const EventDetails = () => {
         try {
             const addedGuest = await addGuest(id, {
                 name: newGuest.name.trim(),
-                phone: newGuest.phone.trim() ? `${guestCountryCode}${newGuest.phone.trim()}` : null,
+                phone: fullPhone,
                 email: newGuest.email.trim() || null
             });
 
@@ -392,18 +396,14 @@ const EventDetails = () => {
         // Only gate behind Pro when PRO_UPSELL is enabled
         if (FEATURES.PRO_UPSELL && (!user?.subscription_tier || user?.subscription_tier === 'free')) {
             setShowAddGuestModal(false);
-            setLimitError({
-                message: 'Exporting guest lists is a Pro feature. Upgrade to export your data.',
-                type: 'export_locked'
-            });
+            setUpgradeTriggerReason('Exporting guest lists is a Pro feature. Upgrade to export your data.');
             setShowUpgradeModal(true);
             return;
         }
 
         try {
-            downloadCSV(event.guests, `${(event.title || 'event').replace(/\s+/g, '_')}_guests.csv`);
+            exportAllGuests(event);
             setShowAddGuestModal(false);
-            alert('Guest list exported successfully!');
         } catch (error) {
             console.error('Export failed:', error);
             alert('Failed to export. Please try again.');
@@ -418,8 +418,10 @@ const EventDetails = () => {
             return nameMatch || phoneMatch;
         })
         .sort((a, b) => {
-            const dateA = a.addedAt ? new Date(a.addedAt) : new Date(0);
-            const dateB = b.addedAt ? new Date(b.addedAt) : new Date(0);
+            const rawA = a.added_at || a.created_at || a.addedAt;
+            const rawB = b.added_at || b.created_at || b.addedAt;
+            const dateA = rawA ? new Date(rawA) : new Date(0);
+            const dateB = rawB ? new Date(rawB) : new Date(0);
             return dateB - dateA;
         });
 
@@ -740,9 +742,18 @@ const EventDetails = () => {
                                     )}
                                     {/* Copy Personal 1-Tap Guest Link Button */}
                                     <button
-                                        onClick={() => {
+                                        onClick={async () => {
                                             const personalUrl = getPersonalInviteUrl(id, guest.id);
-                                            navigator.clipboard?.writeText?.(personalUrl).catch(() => {});
+                                            try {
+                                                await navigator.clipboard.writeText(personalUrl);
+                                            } catch {
+                                                const ta = document.createElement('textarea');
+                                                ta.value = personalUrl;
+                                                document.body.appendChild(ta);
+                                                ta.select();
+                                                document.execCommand('copy');
+                                                document.body.removeChild(ta);
+                                            }
                                             setCopiedPersonalLinkId(guest.id);
                                             setTimeout(() => setCopiedPersonalLinkId(null), 2000);
                                         }}
@@ -892,6 +903,8 @@ const EventDetails = () => {
                                         <option value="+1">🇺🇸 +1</option>
                                         <option value="+44">🇬🇧 +44</option>
                                         <option value="+61">🇦🇺 +61</option>
+                                        <option value="+64">🇳🇿 +64</option>
+                                        <option value="+65">🇸🇬 +65</option>
                                         <option value="+971">🇦🇪 +971</option>
                                     </select>
                                     <input
@@ -900,7 +913,7 @@ const EventDetails = () => {
                                         value={newGuest.phone}
                                         onChange={e => setNewGuest({ ...newGuest, phone: e.target.value.replace(/\D/g, '') })}
                                         placeholder="9876543210"
-                                        maxLength={10}
+                                        maxLength={15}
                                         style={{ flex: 1, background: '#374151', borderColor: 'rgba(255, 255, 255, 0.1)', color: '#f9fafb' }}
                                     />
                                 </div>

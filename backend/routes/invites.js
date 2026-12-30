@@ -1075,18 +1075,27 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
         const previousRsvpStatus = existingGuest?.rsvp_status || null;
         let guest;
         if (existingGuest) {
-            // Security safeguard: an unverified name-only match cannot flip an existing 'going' guest to 'declined'
-            const effectiveBool =
-                matchedByNameOnly && existingGuest.rsvp_status === 'going' && rsvpStatus === 'declined'
-                    ? existingGuest.rsvp
-                    : rsvpBool;
-            const effectiveStatus =
-                matchedByNameOnly && existingGuest.rsvp_status === 'going' && rsvpStatus === 'declined'
-                    ? existingGuest.rsvp_status
-                    : rsvpStatus;
+            // Security safeguard: an unverified name-only submission cannot cancel an existing 'going' guest!
+            if (
+                matchedByNameOnly &&
+                existingGuest.rsvp_status === 'going' &&
+                rsvpStatus === 'declined'
+            ) {
+                return res.status(403).json({
+                    error: 'To cancel an existing confirmed RSVP, please open your personal invitation link or enter the phone/email used when RSVPing.',
+                });
+            }
             const nextPartySize = hasExplicitPartySize
                 ? clampedPartySize
                 : Math.max(1, parseInt(existingGuest.expected_party_size || 1, 10) || 1);
+            const nextDietary =
+                dietaryRestrictions !== undefined
+                    ? cleanDietary
+                    : existingGuest.dietary_restrictions;
+            const nextNote = note !== undefined ? cleanNote : existingGuest.guest_note;
+            const nextSong = songRequest !== undefined ? cleanSong : existingGuest.song_request;
+            const nextBringing =
+                bringingItem !== undefined ? cleanBringing : existingGuest.bringing_item;
 
             const updateResult = await query(
                 `UPDATE guests
@@ -1096,10 +1105,10 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                      rsvp = $4,
                      rsvp_status = $5,
                      expected_party_size = $6,
-                     dietary_restrictions = COALESCE($7, dietary_restrictions),
-                     guest_note = COALESCE($8, guest_note),
-                     song_request = COALESCE($9, song_request),
-                     bringing_item = COALESCE($10, bringing_item),
+                     dietary_restrictions = $7,
+                     guest_note = $8,
+                     song_request = $9,
+                     bringing_item = $10,
                      rsvp_updated_at = CURRENT_TIMESTAMP
                  WHERE id = $11 AND event_id = $12
                  RETURNING *`,
@@ -1107,13 +1116,13 @@ router.post('/public/events/:eventId/rsvp', publicRsvpLimiter, async (req, res) 
                     cleanName,
                     cleanEmail,
                     cleanPhone,
-                    effectiveBool,
-                    effectiveStatus,
+                    rsvpBool,
+                    rsvpStatus,
                     nextPartySize,
-                    cleanDietary,
-                    cleanNote,
-                    cleanSong,
-                    cleanBringing,
+                    nextDietary,
+                    nextNote,
+                    nextSong,
+                    nextBringing,
                     existingGuest.id,
                     eventId,
                 ]
@@ -1245,8 +1254,10 @@ router.patch('/public/events/:eventId/guests/:guestId/extras', publicRsvpLimiter
         const hostUser = await resolveOptionalHostUser(req);
         const isHost = Boolean(hostUser && canUserManageEvent(eventRes.rows[0], hostUser));
         const suppliedToken = guestToken || req.headers['x-guest-token'];
+        const cookieGuestId = readVerifiedGuestIdFromCookie(req, eventId);
+        const hasCookieAuth = Boolean(cookieGuestId && String(cookieGuestId) === String(guestId));
 
-        if (!isHost && !verifyGuestToken(eventId, guestId, suppliedToken)) {
+        if (!isHost && !hasCookieAuth && !verifyGuestToken(eventId, guestId, suppliedToken)) {
             return res.status(403).json({
                 error: 'Unauthorized guest update. Please reload your personal RSVP pass.',
             });
@@ -1322,7 +1333,7 @@ router.get('/public/events/:eventId/photos', publicEventReadLimiter, async (req,
         const verifiedGuestId =
             callerGuestId && verifyGuestToken(eventId, callerGuestId, callerGuestToken)
                 ? callerGuestId
-                : null;
+                : readVerifiedGuestIdFromCookie(req, eventId);
 
         const photosRes = await query(
             `SELECT id, event_id, guest_id, uploader_name, uploader_role, image_url, caption, created_at
@@ -1384,14 +1395,18 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
                     error: 'The host has turned off guest photo uploads for this event.',
                 });
             }
-            if (!guestId) {
+            const cookieGuestId = readVerifiedGuestIdFromCookie(req, eventId);
+            const effectiveGuestId = guestId || cookieGuestId;
+            if (!effectiveGuestId) {
                 return res.status(403).json({
                     error: 'Please RSVP first (takes 10 seconds!) so we can tag your photos in the party album.',
                     code: 'RSVP_REQUIRED_FOR_PHOTOS',
                 });
             }
             const suppliedToken = guestToken || req.headers['x-guest-token'];
-            if (!verifyGuestToken(eventId, guestId, suppliedToken)) {
+            const isCookieMatch =
+                Boolean(cookieGuestId) && String(cookieGuestId) === String(effectiveGuestId);
+            if (!isCookieMatch && !verifyGuestToken(eventId, effectiveGuestId, suppliedToken)) {
                 return res.status(403).json({
                     error: 'Invalid or missing guest authorization token. Please RSVP on this device first.',
                     code: 'INVALID_GUEST_TOKEN',
@@ -1399,7 +1414,7 @@ router.post('/public/events/:eventId/photos', partyPhotoUploadLimiter, async (re
             }
             const guestRes = await query(
                 'SELECT id, name, rsvp, rsvp_status FROM guests WHERE id = $1 AND event_id = $2',
-                [guestId, eventId]
+                [effectiveGuestId, eventId]
             );
             if (guestRes.rows.length === 0) {
                 return res.status(403).json({
@@ -1536,11 +1551,14 @@ router.delete('/public/events/:eventId/photos/:photoId', partyPhotoUploadLimiter
 
         const hostUser = await resolveOptionalHostUser(req);
         const isHost = Boolean(hostUser && canUserManageEvent(eventRow, hostUser));
+        const cookieGuestId = readVerifiedGuestIdFromCookie(req, eventId);
+        const resolvedCallerGuestId = callerGuestId || cookieGuestId;
         const isOriginalGuestUploader =
-            Boolean(callerGuestId) &&
+            Boolean(resolvedCallerGuestId) &&
             Boolean(photo.guest_id) &&
-            String(callerGuestId) === String(photo.guest_id) &&
-            verifyGuestToken(eventId, callerGuestId, callerGuestToken);
+            String(resolvedCallerGuestId) === String(photo.guest_id) &&
+            ((Boolean(cookieGuestId) && String(cookieGuestId) === String(resolvedCallerGuestId)) ||
+                verifyGuestToken(eventId, resolvedCallerGuestId, callerGuestToken));
 
         if (!isHost && !isOriginalGuestUploader) {
             return res.status(403).json({

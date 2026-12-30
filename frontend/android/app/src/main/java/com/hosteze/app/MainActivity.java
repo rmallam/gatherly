@@ -16,6 +16,7 @@ public class MainActivity extends BridgeActivity {
     
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(NativeTTSPlugin.class);
         super.onCreate(savedInstanceState);
         applySystemBarSafeInsets();
         createNotificationChannels();

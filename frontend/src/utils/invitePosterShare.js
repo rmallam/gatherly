@@ -3,23 +3,31 @@ import { Share } from '@capacitor/share';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import {
     getInviteTheme,
+    parseLocalEventDate,
     formatCleanVenueLine,
     buildCleanWhatsAppInviteText,
 } from './inviteThemes';
 
 const THEME_CANVAS_BG = {
-    'royal-marigold': ['#2b0800', '#4c1104', '#1a0400'],
-    'midnight-neon': ['#090618', '#150d38', '#090b1a'],
+    'royal-marigold': ['#2a0615', '#4c0d24', '#19030b'],
+    'midnight-neon': ['#070514', '#150d33', '#05030d'],
+    'tropical-sunset': ['#3b1106', '#7c2d12', '#1e1b4b'],
+    'golden-gala': ['#09090b', '#18181b', '#09090b'],
+    'enchanted-garden': ['#04241c', '#0b3d30', '#031712'],
+    'safari-fiesta': ['#1e1b4b', '#4c1d95', '#172554'],
+    'editorial-minimal': ['#faf8f5', '#f2ede4', '#ebe4d8'],
+    'pastel-cloud': ['#fdf2f8', '#eef2ff', '#f5f3ff'],
+    'retro-disco': ['#2e1065', '#831843', '#1e1b4b'],
+    'ocean-breeze': ['#082f49', '#075985', '#0f172a'],
+    'cozy-candlelight': ['#180f0a', '#361e10', '#0f0906'],
+    'cyber-arcade': ['#020617', '#0f172a', '#030712'],
+    // Legacy theme aliases for backwards compatibility
     'champagne-noir': ['#0c0b0e', '#1c1813', '#0a0a0c'],
     'tropical-fiesta': ['#04211d', '#083b36', '#031716'],
     'garden-botanical': ['#f5f8f2', '#e7f0e2', '#eef4ea'],
     'sunset-terracotta': ['#2a100c', '#4d1c14', '#1f0b08'],
     'bollywood-glam': ['#28051e', '#4b0a37', '#170316'],
     'minimal-atelier': ['#faf9f6', '#f2efe9', '#f7f5f0'],
-    'pastel-cloud': ['#fdf4ff', '#eef2ff', '#fff7ed'],
-    'safari-fiesta': ['#082517', '#123d24', '#061a10'],
-    'ocean-breeze': ['#041e30', '#0a3652', '#031524'],
-    'cyber-arcade': ['#050816', '#0e1638', '#050714'],
 };
 
 function wrapCanvasLines(ctx, text, maxWidth, maxLines = 4) {
@@ -135,7 +143,9 @@ export function renderInvitePosterSync(event, loadedBackdropImg = null) {
     const H = 1200;
     const design = event?.inviteDesign || event?.data?.inviteDesign || {};
     const theme = getInviteTheme(design.themeId);
-    const stops = THEME_CANVAS_BG[theme.id] || THEME_CANVAS_BG['midnight-neon'];
+    const stops =
+        THEME_CANVAS_BG[theme.id] ||
+        (theme.isLight ? ['#faf8f5', '#f2ede4', '#ebe4d8'] : THEME_CANVAS_BG['midnight-neon']);
     const hasBackdrop = Boolean(loadedBackdropImg && loadedBackdropImg.width > 0);
 
     // 1. Background layer (Custom AI Art OR Multi-stop Designer Theme Gradient)
@@ -250,8 +260,9 @@ export function renderInvitePosterSync(event, loadedBackdropImg = null) {
     ctx.stroke();
 
     let detailY = boxY + 34;
-    const formattedDate = event?.date
-        ? new Date(event.date).toLocaleDateString('en-US', {
+    const parsedPosterDate = parseLocalEventDate(event?.date);
+    const formattedDate = parsedPosterDate
+        ? parsedPosterDate.toLocaleDateString('en-US', {
               weekday: 'short',
               month: 'short',
               day: 'numeric',

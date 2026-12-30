@@ -1,6 +1,7 @@
 import React, { useState, Suspense, lazy } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
+import { useBackButton } from '../hooks/useBackButton';
 import TabNavigation from '../components/TabNavigation';
 import OverviewTab from '../components/tabs/OverviewTab';
 import EditEventModal from '../components/EditEventModal';
@@ -39,6 +40,8 @@ const EventDetailsTabs = () => {
     const [showDeleteEventConfirm, setShowDeleteEventConfirm] = useState(false);
     const [showEditEventModal, setShowEditEventModal] = useState(false);
     const [tabsCollapsed, setTabsCollapsed] = useState(false);
+
+    useBackButton(() => setShowDeleteEventConfirm(false), showDeleteEventConfirm);
 
     if (!event) {
         return (
@@ -193,15 +196,17 @@ const EventDetailsTabs = () => {
                             <Pencil size={16} />
                         </button>
                     )}
-                    <button
-                        onClick={() => setShowDeleteEventConfirm(true)}
-                        id="delete-event-button"
-                        data-testid="delete-event-button"
-                        className="btn-delete-event"
-                        title="Delete Event"
-                    >
-                        <Trash2 size={16} />
-                    </button>
+                    {event.role !== 'guest' && (
+                        <button
+                            onClick={() => setShowDeleteEventConfirm(true)}
+                            id="delete-event-button"
+                            data-testid="delete-event-button"
+                            className="btn-delete-event"
+                            title="Delete Event"
+                        >
+                            <Trash2 size={16} />
+                        </button>
+                    )}
                 </div>
             </div>
 

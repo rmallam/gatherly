@@ -178,4 +178,46 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
 
         expect(await screen.findByRole('button', { name: /Call Next Number/i })).toBeInTheDocument();
     });
+
+    it('keeps recently finished games visible on the guest arena so players see the Winner Podium', async () => {
+        global.fetch = vi.fn(async () => ({
+            ok: true,
+            json: async () => ({
+                activeGameId: null,
+                games: [
+                    {
+                        id: 'game-trivia-done',
+                        gameType: 'trivia',
+                        title: '⚡ Party Trivia Showdown',
+                        status: 'finished',
+                        updatedAt: new Date().toISOString(),
+                        playerCount: 5,
+                        state: {
+                            currentQuestionIndex: 0,
+                            questionState: 'revealed',
+                            questions: [
+                                {
+                                    question: 'Best party app?',
+                                    options: ['HostEze', 'Paper', 'Fax', 'Pager'],
+                                    correctIndex: 0,
+                                },
+                            ],
+                        },
+                        leaderboard: [{ playerKey: 'p1', displayName: 'Aarav K.', score: 1350 }],
+                    },
+                ],
+            }),
+        }));
+
+        render(
+            <PartyGamesArena
+                event={sampleEvent}
+                mode="guest"
+                guest={{ id: 'g-1', name: 'Aarav Kumar', rsvp_status: 'going' }}
+                guestToken={'b'.repeat(64)}
+            />
+        );
+
+        expect(await screen.findByText(/Aarav K\./i)).toBeInTheDocument();
+    });
 });

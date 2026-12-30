@@ -58,6 +58,15 @@
         </provider>
     </application>
 
+    <!-- Android 11+ (targetSdk 30+) package visibility for Native TextToSpeech & WhatsApp sharing -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+    </queries>
+
     <!-- Permissions -->
 
     <uses-permission android:name="android.permission.INTERNET" />

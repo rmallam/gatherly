@@ -56,15 +56,15 @@ export const AuthProvider = ({ children }) => {
                         } catch (e) {
                             console.error('Failed to init purchases:', e);
                         }
-                    } else {
-                        // Token is invalid, clear it
+                    } else if (response.status === 401 || response.status === 403) {
+                        // Token is invalid or expired, clear it
                         localStorage.removeItem('token');
                         setToken(null);
+                        setUser(null);
                     }
                 } catch (error) {
-                    console.error('Auth check failed:', error);
-                    localStorage.removeItem('token');
-                    setToken(null);
+                    // Do not wipe stored JWT on transient offline / cold-start network errors
+                    console.error('Auth check failed (transient):', error);
                 }
             }
             setLoading(false);

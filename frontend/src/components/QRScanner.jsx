@@ -5,6 +5,38 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import RateAppService from '../services/RateAppService';
 
+function parseScannedQrPayload(decodedText) {
+    const raw = String(decodedText || '').trim();
+    if (!raw) return null;
+
+    try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+            return parsed;
+        }
+    } catch {
+        // Fallback to URL parsing for personal invite / RSVP links
+    }
+
+    const inviteMatch = raw.match(/\/invite\/([^/?#]+).*?[?&]guest=([^&#]+)/i);
+    if (inviteMatch) {
+        return {
+            e: decodeURIComponent(inviteMatch[1]),
+            g: decodeURIComponent(inviteMatch[2]),
+        };
+    }
+
+    const rsvpMatch = raw.match(/\/rsvp\/([^/?#]+)\/([^/?#]+)/i);
+    if (rsvpMatch) {
+        return {
+            e: decodeURIComponent(rsvpMatch[1]),
+            g: decodeURIComponent(rsvpMatch[2]),
+        };
+    }
+
+    return null;
+}
+
 const QRScanner = ({ onScan, onError, onClose, hideHeader = false }) => {
     const [error, setError] = useState('');
     const [hasPermission, setHasPermission] = useState(null);
@@ -31,7 +63,10 @@ const QRScanner = ({ onScan, onError, onClose, hideHeader = false }) => {
             const fileScanner = new Html5Qrcode('file-reader');
             const decodedText = await fileScanner.scanFile(file, false);
             fileScanner.clear();
-            const data = JSON.parse(decodedText);
+            const data = parseScannedQrPayload(decodedText);
+            if (!data) {
+                throw new Error('Unrecognized QR payload');
+            }
             onScanRef.current(data);
             RateAppService.checkAndPrompt('scan');
         } catch (err) {
@@ -91,13 +126,12 @@ const QRScanner = ({ onScan, onError, onClose, hideHeader = false }) => {
                         },
                         config,
                         (decodedText) => {
-                            try {
-                                const data = JSON.parse(decodedText);
+                            const data = parseScannedQrPayload(decodedText);
+                            if (data) {
                                 onScanRef.current(data);
-                                // Trigger growth loop rating check
                                 RateAppService.checkAndPrompt('scan');
-                            } catch (e) {
-                                console.warn("Non-JSON QR Code", e);
+                            } else {
+                                console.warn("Unrecognized QR Code", decodedText);
                             }
                         },
                         (errorMessage) => { }

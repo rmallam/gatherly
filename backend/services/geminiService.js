@@ -69,8 +69,15 @@ function buildFallbackInviteDesign(eventData, { tone = 'Casual', theme = '', the
     inferThemeFromText(`${eventData.title || ''} ${eventData.description || ''} ${theme} ${tone}`);
   const preset = getThemeConfig(chosenThemeId);
 
-  const formattedDate = eventData.date
-    ? new Date(eventData.date).toLocaleDateString('en-US', {
+  const parseSafeDate = (raw) => {
+    if (!raw) return null;
+    const m = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0) : new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const parsedDateObj = parseSafeDate(eventData.date);
+  const formattedDate = parsedDateObj
+    ? parsedDateObj.toLocaleDateString('en-US', {
         weekday: 'long',
         month: 'long',
         day: 'numeric',

@@ -114,15 +114,15 @@ const LocationAutocomplete = ({ value, onChange, onSelect, placeholder = "Search
             <input
                 ref={inputRef}
                 type="text"
-                value={value}
+                value={value || ''}
                 onChange={handleInputChange}
                 className={className || "form-input"}
                 placeholder={placeholder}
+                autoComplete="street-address"
                 style={{
                     ...style,
                     paddingRight: isLoading ? '2.5rem' : '1rem'
                 }}
-                disabled={!apiKey || !!scriptError}
             />
             {isLoading && (
                 <div style={{
@@ -135,9 +135,9 @@ const LocationAutocomplete = ({ value, onChange, onSelect, placeholder = "Search
                     <Loader size={16} className="spin" style={{ color: 'var(--text-tertiary)' }} />
                 </div>
             )}
-            {(!apiKey || scriptError) && (
-                <div style={{ fontSize: '0.75rem', color: 'var(--warning)', mt: '4px' }}>
-                    {!apiKey ? 'Map configuration missing' : 'Maps unavailable'}
+            {scriptError && (
+                <div style={{ fontSize: '0.75rem', color: 'var(--text-tertiary)', marginTop: '4px' }}>
+                    Type any address or venue name manually
                 </div>
             )}
         </div>

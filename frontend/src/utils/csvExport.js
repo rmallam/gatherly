@@ -41,6 +41,25 @@ export const downloadCSV = (csvContent, filename) => {
     document.body.removeChild(link);
 };
 
+const resolveRsvpLabel = (guest) => {
+    if (guest.rsvp_status === 'going' || guest.rsvp === true) return 'Confirmed';
+    if (guest.rsvp_status === 'maybe') return 'Maybe';
+    if (guest.rsvp_status === 'declined' || guest.rsvp === false) return 'Declined';
+    return 'No Response';
+};
+
+const formatSafeDate = (raw) => {
+    if (!raw) return 'N/A';
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString();
+};
+
+const formatSafeTime = (raw) => {
+    if (!raw) return 'N/A';
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? 'N/A' : d.toLocaleTimeString();
+};
+
 /**
  * Export all guests from an event
  */
@@ -50,18 +69,27 @@ export const exportAllGuests = (event) => {
         return;
     }
 
-    const guestData = event.guests.map(guest => ({
-        'Name': guest.name,
-        'Phone': guest.phone || 'N/A',
-        'RSVP Status': guest.rsvp === true ? 'Confirmed' : guest.rsvp === false ? 'Declined' : 'No Response',
-        'Checked In': guest.attended ? 'Yes' : 'No',
-        'Times Checked In': guest.attendedCount || 0,
-        'Added Date': new Date(guest.addedAt).toLocaleDateString(),
-        'Added Time': new Date(guest.addedAt).toLocaleTimeString()
-    }));
+    const guestData = event.guests.filter(Boolean).map(guest => {
+        const addedRaw = guest.added_at || guest.created_at || guest.addedAt;
+        const checkedInCount = guest.attended
+            ? (guest.actual_party_size || guest.attended_count || guest.attendedCount || 1)
+            : 0;
+        return {
+            'Name': guest.name || '',
+            'Phone': guest.phone || 'N/A',
+            'RSVP Status': resolveRsvpLabel(guest),
+            'Party Size': guest.expected_party_size || 1,
+            'Checked In': guest.attended ? 'Yes' : 'No',
+            'Checked-In Count': checkedInCount,
+            'Dietary': guest.dietary_restrictions || 'None',
+            'Song Request': guest.song_request || '',
+            'Added Date': formatSafeDate(addedRaw),
+            'Added Time': formatSafeTime(addedRaw)
+        };
+    });
 
     const csv = convertToCSV(guestData);
-    const filename = `${event.title.replace(/[^a-z0-9]/gi, '_')}_all_guests_${new Date().toISOString().split('T')[0]}.csv`;
+    const filename = `${(event.title || 'event').replace(/[^a-z0-9]/gi, '_')}_all_guests_${new Date().toISOString().split('T')[0]}.csv`;
 
     downloadCSV(csv, filename);
 };
@@ -75,24 +103,28 @@ export const exportCheckedInGuests = (event) => {
         return;
     }
 
-    const checkedInGuests = event.guests.filter(g => g.attended);
+    const checkedInGuests = event.guests.filter(g => g && g.attended);
 
     if (checkedInGuests.length === 0) {
         alert('No checked-in guests to export');
         return;
     }
 
-    const guestData = checkedInGuests.map(guest => ({
-        'Name': guest.name,
-        'Phone': guest.phone || 'N/A',
-        'Times Checked In': guest.attendedCount || 1,
-        'RSVP Status': guest.rsvp === true ? 'Confirmed' : guest.rsvp === false ? 'Declined' : 'No Response',
-        'Added Date': new Date(guest.addedAt).toLocaleDateString(),
-        'Check-in Time': new Date(guest.lastAttendedAt || guest.addedAt).toLocaleTimeString()
-    }));
+    const guestData = checkedInGuests.map(guest => {
+        const addedRaw = guest.added_at || guest.created_at || guest.addedAt;
+        const checkInRaw = guest.checked_in_at || guest.lastAttendedAt || guest.checkInTime || addedRaw;
+        return {
+            'Name': guest.name || '',
+            'Phone': guest.phone || 'N/A',
+            'Checked-In Count': guest.actual_party_size || guest.attended_count || guest.attendedCount || 1,
+            'RSVP Status': resolveRsvpLabel(guest),
+            'Added Date': formatSafeDate(addedRaw),
+            'Check-in Time': formatSafeTime(checkInRaw)
+        };
+    });
 
     const csv = convertToCSV(guestData);
-    const filename = `${event.title.replace(/[^a-z0-9]/gi, '_')}_checked_in_${new Date().toISOString().split('T')[0]}.csv`;
+    const filename = `${(event.title || 'event').replace(/[^a-z0-9]/gi, '_')}_checked_in_${new Date().toISOString().split('T')[0]}.csv`;
 
     downloadCSV(csv, filename);
 };
@@ -106,23 +138,27 @@ export const exportRSVPSummary = (event) => {
         return;
     }
 
-    const confirmed = event.guests.filter(g => g.rsvp === true).length;
-    const declined = event.guests.filter(g => g.rsvp === false).length;
-    const pending = event.guests.filter(g => g.rsvp === null || g.rsvp === undefined).length;
-    const checkedIn = event.guests.filter(g => g.attended).length;
+    const list = event.guests.filter(Boolean);
+    const total = list.length || 1;
+    const confirmed = list.filter(g => g.rsvp_status === 'going' || g.rsvp === true).length;
+    const maybe = list.filter(g => g.rsvp_status === 'maybe').length;
+    const declined = list.filter(g => g.rsvp_status === 'declined' || g.rsvp === false).length;
+    const pending = list.length - confirmed - maybe - declined;
+    const checkedIn = list.filter(g => g.attended).length;
 
     const summaryData = [
-        { 'Metric': 'Total Guests', 'Count': event.guests.length },
+        { 'Metric': 'Total Guests', 'Count': list.length },
         { 'Metric': 'RSVP Confirmed', 'Count': confirmed },
+        { 'Metric': 'RSVP Maybe', 'Count': maybe },
         { 'Metric': 'RSVP Declined', 'Count': declined },
         { 'Metric': 'No Response', 'Count': pending },
         { 'Metric': 'Checked In', 'Count': checkedIn },
-        { 'Metric': 'Response Rate', 'Count': `${Math.round(((confirmed + declined) / event.guests.length) * 100)}%` },
-        { 'Metric': 'Check-in Rate', 'Count': `${Math.round((checkedIn / event.guests.length) * 100)}%` }
+        { 'Metric': 'Response Rate', 'Count': `${Math.round(((confirmed + maybe + declined) / total) * 100)}%` },
+        { 'Metric': 'Check-in Rate', 'Count': `${Math.round((checkedIn / total) * 100)}%` }
     ];
 
     const csv = convertToCSV(summaryData);
-    const filename = `${event.title.replace(/[^a-z0-9]/gi, '_')}_summary_${new Date().toISOString().split('T')[0]}.csv`;
+    const filename = `${(event.title || 'event').replace(/[^a-z0-9]/gi, '_')}_summary_${new Date().toISOString().split('T')[0]}.csv`;
 
     downloadCSV(csv, filename);
 };

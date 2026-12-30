@@ -15,7 +15,7 @@ import { dirname } from 'path';
 import * as cheerio from 'cheerio';
 import sharp from 'sharp';
 import { generateToken, hashPassword, authMiddleware } from './server/auth.js';
-import { initializeDatabase, query } from './db/connection.js';
+import { initializeDatabase, query, transaction } from './db/connection.js';
 import { validateEmail } from './server/validators.js';
 import { sendVerificationEmail } from './server/email.js';
 import { initTwilio, sendSMS } from './services/reminderService.js';
@@ -39,7 +39,7 @@ import expenseRoutes from './routes/expenses.js';
 import scheduleRoutes from './routes/schedule.js';
 import giftsRoutes from './routes/gifts.js';
 import iapRoutes from './routes/iapRoutes.js';
-import invitesRoutes from './routes/invites.js';
+import invitesRoutes, { canUserManageEvent, formatPrivacySafeDisplayName } from './routes/invites.js';
 import gamesRoutes from './routes/games.js';
 import { renderInviteCardPng } from './services/inviteRenderer.js';
 
@@ -142,10 +142,10 @@ app.use(cors({
     credentials: true
 }));
 
-// Rate Limiting
+// Rate Limiting — sized so 40+ party guests + host sharing one home/venue Wi-Fi NAT IP never hit 429
 const limiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 300, // Increased from 100 to handle polling + updates
+    max: 1800,
     message: 'Too many requests from this IP, please try again later.',
 });
 app.use('/api/', limiter);
@@ -1304,8 +1304,15 @@ app.patch('/api/users/profile', authMiddleware, async (req, res) => {
             values.push(typeof name === 'string' ? name.trim() : name);
         }
         if (phone !== undefined) {
+            const trimmedPhone = typeof phone === 'string' ? phone.trim() || null : null;
+            if (!trimmedPhone && !req.user.email) {
+                return res.status(400).json({
+                    error: 'Phone number cannot be removed when no email address is linked to your account.',
+                });
+            }
+            const normalizedProfilePhone = trimmedPhone ? normalizePhone(trimmedPhone) || trimmedPhone : null;
             updates.push(`phone = $${paramCount++} `);
-            values.push(typeof phone === 'string' ? phone.trim() || null : null);
+            values.push(normalizedProfilePhone);
         }
         if (bio !== undefined) {
             updates.push(`bio = $${paramCount++} `);
@@ -1409,14 +1416,54 @@ app.get('/api/events', authMiddleware, async (req, res) => {
         // Merge created and invited events
         const allEvents = [...createdEvents.rows, ...invitedEvents.rows];
 
-        // Merge data column into each event
+        // Merge data column into each event while protecting host & guest PII for non-organizers
         const events = allEvents.map(event => {
-            const { data, role, ...eventFields } = event;
+            const { data, role: rawRole, ...eventFields } = event;
+            const eventData = data || {};
+            const isManager =
+                rawRole === 'organizer' ||
+                canUserManageEvent({ ...eventFields, data: eventData }, req.user);
+            const effectiveRole = isManager ? 'organizer' : rawRole;
+            const rawGuests = Array.isArray(event.guests) ? event.guests : [];
+
+            if (isManager || eventFields.event_type === 'shared') {
+                return {
+                    ...eventFields,
+                    ...eventData,
+                    role: effectiveRole,
+                    guests: rawGuests,
+                };
+            }
+
+            // Regular invited guest on a host event: return only public event fields + own guest row
+            const safeGuests = rawGuests
+                .filter((g) => g && String(g.user_id) === String(req.user.id))
+                .map((g) => ({
+                    id: g.id,
+                    name: g.name,
+                    rsvp: g.rsvp,
+                    rsvp_status: g.rsvp_status,
+                    expected_party_size: g.expected_party_size,
+                    attended: g.attended,
+                }));
+
             return {
-                ...eventFields,
-                ...(data || {}), // Spread the data jsonb fields
-                role, // IMPORTANT: Preserve role from query (guest vs organizer)
-                guests: event.guests || []
+                id: eventFields.id,
+                title: eventFields.title,
+                date: eventFields.date,
+                time: eventData.time || null,
+                location: eventFields.location,
+                description: eventFields.description,
+                country: eventFields.country,
+                cover_image_url: eventFields.cover_image_url,
+                user_name: eventFields.user_name,
+                venue: eventData.venue || null,
+                inviteDesign: eventData.inviteDesign || {},
+                role: 'guest',
+                guest_id: eventFields.guest_id,
+                rsvp: eventFields.rsvp,
+                attended: eventFields.attended,
+                guests: safeGuests,
             };
         });
 
@@ -1505,10 +1552,30 @@ app.post('/api/events', authMiddleware, async (req, res) => {
 
 app.put('/api/events/:id', authMiddleware, async (req, res) => {
     try {
-        // Do not overwrite guests array inside JSONB data blob
-        const { title, date, location, description, country, venue, guests: _ignoredGuests, ...extraData } = req.body;
+        const existingRes = await query('SELECT * FROM events WHERE id = $1', [req.params.id]);
+        if (existingRes.rows.length === 0) {
+            return res.status(404).json({ error: 'Event not found' });
+        }
+        const existingEvent = existingRes.rows[0];
+        if (!canUserManageEvent(existingEvent, req.user)) {
+            return res.status(403).json({ error: 'Not authorized to edit this event' });
+        }
 
-        // Sync venue info to top-level location without duplicating repeated street prefixes
+        // Do not overwrite guests array or stale inviteDesign/quota counters from spread frontend state
+        const {
+            title,
+            date,
+            location,
+            description,
+            country,
+            venue,
+            guests: _ignoredGuests,
+            inviteDesign: _ignoredDesign,
+            aiArtUsed: _ignoredArtQuota,
+            aiTriviaUsed: _ignoredTriviaQuota,
+            ...extraData
+        } = req.body;
+
         let finalLocation = location;
         if (venue) {
             const vName = (venue.name || '').trim();
@@ -1523,15 +1590,17 @@ app.put('/api/events/:id', authMiddleware, async (req, res) => {
             extraData.venue = venue;
         }
 
-        // Refresh cover_image_url cache-buster so OpenGraph invite previews pick up any new date/title/location
         const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
         const host = req.get('host') || 'events.hosteze.app';
         const origin = process.env.PUBLIC_APP_URL
             ? process.env.PUBLIC_APP_URL.replace(/\/$/, '')
             : `${proto}://${host}`;
-        const refreshedCoverUrl = `${origin}/api/public/events/${encodeURIComponent(req.params.id)}/og-card.png?v=${Date.now()}`;
+        const existingCover = existingEvent.cover_image_url || '';
+        const shouldRefreshOgCover = !existingCover || existingCover.includes('/og-card.png');
+        const refreshedCoverUrl = shouldRefreshOgCover
+            ? `${origin}/api/public/events/${encodeURIComponent(req.params.id)}/og-card.png?v=${Date.now()}`
+            : existingCover;
 
-        // Store catering, tasks, venue, time, and other fields in data jsonb column while preserving inviteDesign & aiArtUsed
         try {
             await query(
                 `UPDATE events
@@ -1542,7 +1611,7 @@ app.put('/api/events/:id', authMiddleware, async (req, res) => {
                      country = COALESCE($5, country),
                      cover_image_url = $7,
                      data = COALESCE(data, '{}'::jsonb) || $6::jsonb
-                 WHERE id = $8 AND user_id = $9`,
+                 WHERE id = $8`,
                 [
                     title,
                     date || null,
@@ -1552,7 +1621,6 @@ app.put('/api/events/:id', authMiddleware, async (req, res) => {
                     JSON.stringify(extraData),
                     refreshedCoverUrl,
                     req.params.id,
-                    req.user.id
                 ]
             );
         } catch (colErr) {
@@ -1564,7 +1632,7 @@ app.put('/api/events/:id', authMiddleware, async (req, res) => {
                      description = $4,
                      country = COALESCE($5, country),
                      data = COALESCE(data, '{}'::jsonb) || $6::jsonb
-                 WHERE id = $7 AND user_id = $8`,
+                 WHERE id = $7`,
                 [
                     title,
                     date || null,
@@ -1573,7 +1641,6 @@ app.put('/api/events/:id', authMiddleware, async (req, res) => {
                     country || null,
                     JSON.stringify(extraData),
                     req.params.id,
-                    req.user.id
                 ]
             );
         }
@@ -1592,12 +1659,13 @@ app.delete('/api/events/:id', authMiddleware, async (req, res) => {
             [req.params.id, req.user.id]
         );
 
-        if (deleteResult.rows.length > 0) {
-            const deletedType = deleteResult.rows[0].event_type;
-            // Update event count cache only if it was a hosted event
-            if (deletedType === 'host' || !deletedType) { // Handle legacy events where type might be null (default host)
-                await query('UPDATE users SET event_count = GREATEST(0, event_count - 1) WHERE id = $1', [req.user.id]);
-            }
+        if (deleteResult.rows.length === 0) {
+            return res.status(404).json({ error: 'Event not found or unauthorized' });
+        }
+
+        const deletedType = deleteResult.rows[0].event_type;
+        if (deletedType === 'host' || !deletedType) {
+            await query('UPDATE users SET event_count = GREATEST(0, event_count - 1) WHERE id = $1', [req.user.id]);
         }
 
         res.json({ success: true });
@@ -2302,15 +2370,22 @@ app.put('/api/events/:eventId/guests/:guestId/attend', authMiddleware, async (re
 
 app.delete('/api/events/:eventId/guests/:guestId', authMiddleware, async (req, res) => {
     try {
-        // Verify the event belongs to the caller before deleting its guests.
-        const eventResult = await query('SELECT user_id FROM events WHERE id = $1', [req.params.eventId]);
+        const eventResult = await query('SELECT * FROM events WHERE id = $1', [req.params.eventId]);
         if (eventResult.rows.length === 0) {
             return res.status(404).json({ error: 'Event not found' });
         }
-        if (eventResult.rows[0].user_id !== req.user.id) {
+        if (!canUserManageEvent(eventResult.rows[0], req.user)) {
             return res.status(403).json({ error: 'Unauthorized' });
         }
 
+        try {
+            await query('DELETE FROM event_party_game_players WHERE guest_id = $1 AND event_id = $2', [
+                req.params.guestId,
+                req.params.eventId,
+            ]);
+        } catch {
+            // Table may not exist yet on fresh DB
+        }
         await query('DELETE FROM guests WHERE id = $1 AND event_id = $2', [req.params.guestId, req.params.eventId]);
         res.json({ success: true });
     } catch (error) {
@@ -2319,35 +2394,39 @@ app.delete('/api/events/:eventId/guests/:guestId', authMiddleware, async (req, r
     }
 });
 
-// Check-in guest
+// Check-in guest (supports both initial check-in and incremental 'add' for late-arriving +1s)
 app.post('/api/events/:eventId/guests/:guestId/checkin', authMiddleware, async (req, res) => {
     try {
         const { eventId, guestId } = req.params;
-        const { count } = req.body;
+        const { count, mode = 'set' } = req.body || {};
+        const clampedCount = Math.min(50, Math.max(1, Math.round(Number(count)) || 1));
 
-        // Verify event ownership
-        const eventResult = await query(
-            'SELECT user_id FROM events WHERE id = $1',
-            [eventId]
-        );
-
+        const eventResult = await query('SELECT * FROM events WHERE id = $1', [eventId]);
         if (eventResult.rows.length === 0) {
             return res.status(404).json({ error: 'Event not found' });
         }
-
-        if (eventResult.rows[0].user_id !== req.user.id) {
+        if (!canUserManageEvent(eventResult.rows[0], req.user)) {
             return res.status(403).json({ error: 'Unauthorized' });
         }
 
-        // Update guest check-in status with party size
+        const isIncremental = mode === 'add';
         const result = await query(
-            `UPDATE guests 
-             SET attended = true, 
-                 actual_party_size = $1,
-                 check_in_time = COALESCE(check_in_time, NOW())
-             WHERE id = $2 AND event_id = $3
-             RETURNING *`,
-            [count || 1, guestId, eventId]
+            isIncremental
+                ? `UPDATE guests
+                   SET attended = true,
+                       actual_party_size = LEAST(50, COALESCE(NULLIF(actual_party_size, 0), attended_count, 0) + $1),
+                       attended_count = LEAST(50, COALESCE(NULLIF(actual_party_size, 0), attended_count, 0) + $1),
+                       check_in_time = COALESCE(check_in_time, NOW())
+                   WHERE id = $2 AND event_id = $3
+                   RETURNING *`
+                : `UPDATE guests
+                   SET attended = true,
+                       actual_party_size = $1,
+                       attended_count = $1,
+                       check_in_time = COALESCE(check_in_time, NOW())
+                   WHERE id = $2 AND event_id = $3
+                   RETURNING *`,
+            [clampedCount, guestId, eventId]
         );
 
         if (result.rows.length === 0) {
@@ -3117,6 +3196,49 @@ app.get('/api/admin/users', authMiddleware, adminMiddleware, async (req, res) =>
     }
 });
 
+async function deleteUserAccountTransactional(targetUserId) {
+    await transaction(async (client) => {
+        const optionalCleanups = [
+            ['DELETE FROM sms_usage WHERE user_id = $1', [targetUserId]],
+            ['UPDATE communications SET created_by = NULL WHERE created_by = $1', [targetUserId]],
+            ['DELETE FROM communications WHERE created_by = $1', [targetUserId]],
+            ['DELETE FROM event_settlements WHERE from_user = $1 OR to_user = $1', [targetUserId]],
+            ['DELETE FROM event_expense_splits WHERE user_id = $1', [targetUserId]],
+            ['DELETE FROM event_expenses WHERE paid_by = $1', [targetUserId]],
+            ['DELETE FROM event_schedule_items WHERE created_by = $1', [targetUserId]],
+            ['DELETE FROM device_tokens WHERE user_id = $1', [targetUserId]],
+            ['UPDATE shared_invite_backdrops SET created_by = NULL WHERE created_by = $1', [targetUserId]],
+        ];
+        for (const [sql, params] of optionalCleanups) {
+            await client.query('SAVEPOINT sp_user_cleanup');
+            try {
+                await client.query(sql, params);
+                await client.query('RELEASE SAVEPOINT sp_user_cleanup');
+            } catch {
+                await client.query('ROLLBACK TO SAVEPOINT sp_user_cleanup');
+            }
+        }
+
+        await client.query('DELETE FROM events WHERE user_id = $1', [targetUserId]);
+        await client.query('UPDATE guests SET user_id = NULL WHERE user_id = $1', [targetUserId]);
+        await client.query('DELETE FROM user_contacts WHERE user_id = $1', [targetUserId]);
+        await client.query('DELETE FROM notifications WHERE user_id = $1', [targetUserId]);
+        await client.query('DELETE FROM users WHERE id = $1', [targetUserId]);
+    });
+}
+
+// Self-service account deletion (Google Play User Data & Apple App Store 5.1.1(v) compliance)
+app.delete('/api/users/me', authMiddleware, async (req, res) => {
+    try {
+        await deleteUserAccountTransactional(req.user.id);
+        res.setHeader('Clear-Site-Data', '"cookies", "storage"');
+        res.json({ success: true, message: 'Your account and hosted event data have been permanently deleted.' });
+    } catch (error) {
+        console.error('Self-service delete account error:', error);
+        res.status(500).json({ error: 'Failed to delete account. Please contact support@vyogo.tech.' });
+    }
+});
+
 app.delete('/api/admin/users/:id', authMiddleware, adminMiddleware, async (req, res) => {
     try {
         const userId = req.params.id;
@@ -3130,11 +3252,7 @@ app.delete('/api/admin/users/:id', authMiddleware, adminMiddleware, async (req, 
             return res.status(404).json({ error: 'User not found' });
         }
 
-        await query('DELETE FROM events WHERE user_id = $1', [userId]);
-        await query('DELETE FROM guests WHERE user_id = $1', [userId]);
-        await query('DELETE FROM user_contacts WHERE user_id = $1', [userId]);
-        await query('DELETE FROM notifications WHERE user_id = $1', [userId]);
-        await query('DELETE FROM users WHERE id = $1', [userId]);
+        await deleteUserAccountTransactional(userId);
 
         res.json({ success: true, message: `User ${userCheck.rows[0].name} deleted successfully` });
     } catch (error) {
@@ -3436,6 +3554,10 @@ app.get(['/privacy', '/privacy-policy', '/privacy-policy.html'], (req, res) => {
 
 app.get(['/delete-account', '/delete-account.html'], (req, res) => {
     res.sendFile(path.join(__dirname, 'public', 'delete-account.html'));
+});
+
+app.get(['/verify-email', '/verify-email.html'], (req, res) => {
+    res.sendFile(path.join(__dirname, 'public', 'verify-email.html'));
 });
 
 // SPA fallback - serve index.html for all non-API/non-asset routes

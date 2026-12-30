@@ -59,8 +59,9 @@ const Scanner = () => {
             return;
         }
 
-        // Verify event belongs to current user
-        if (event.user_id !== user?.id) {
+        // Verify current user is host or co-organizer for this event
+        const isEventOrganizer = event.user_id === user?.id || event.role === 'organizer';
+        if (!isEventOrganizer) {
             setScanResult({ status: 'invalid', message: 'Unauthorized Event' });
             return;
         }
@@ -71,14 +72,17 @@ const Scanner = () => {
             return;
         }
 
-        // If guest already attended, show warning/info but allow adding more
+        // If guest already attended, show warning/info and default additional guests stepper to 1
         if (guest.attended) {
+            setGuestCount(1);
             setScanResult({
                 status: 'checked-in',
                 data: { event, guest },
                 message: 'Already Checked In'
             });
         } else {
+            const expectedSize = Math.max(1, parseInt(guest.expected_party_size || 1, 10) || 1);
+            setGuestCount(expectedSize);
             setScanResult({
                 status: 'valid',
                 data: { event, guest },
@@ -90,7 +94,8 @@ const Scanner = () => {
     const handleCheckIn = () => {
         if (!scanResult?.data) return;
         const { event, guest } = scanResult.data;
-        markGuestAttended(event.id, guest.id, guestCount);
+        const mode = scanResult.status === 'checked-in' ? 'add' : 'set';
+        markGuestAttended(event.id, guest.id, guestCount, mode);
 
         // Show success state briefly or just reset
         // For now, let's show a success confirmation then reset
@@ -191,7 +196,7 @@ const Scanner = () => {
                                 </div>
                                 <h2 className="result-title">Already Checked In</h2>
                                 <p className="result-subtitle">
-                                    Previously: {scanResult.data.guest.attendedCount || 1} guests
+                                    Previously: {scanResult.data.guest.actual_party_size || scanResult.data.guest.attended_count || scanResult.data.guest.attendedCount || 1} guests
                                 </p>
                             </div>
                             <div className="result-body">

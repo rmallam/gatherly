@@ -8,6 +8,8 @@ import RateAppService from '../services/RateAppService';
 import UpgradeModal from '../components/UpgradeModal';
 import { FEATURES } from '../config/features';
 import { countries } from '../utils/currencyUtils';
+import { parseLocalEventDate } from '../utils/inviteThemes';
+import { useBackButton } from '../hooks/useBackButton';
 import LocationAutocomplete from '../components/common/LocationAutocomplete';
 import DashboardTour from '../components/tours/DashboardTour';
 import './ManagerDashboard.css';
@@ -29,6 +31,9 @@ const ManagerDashboard = () => {
     const [isCreating, setIsCreating] = useState(false);
     const [showUpgradeModal, setShowUpgradeModal] = useState(false);
     const [upgradeTriggerReason, setUpgradeTriggerReason] = useState('');
+
+    useBackButton(() => setIsCreating(false), isCreating);
+    useBackButton(() => setShowUpgradeModal(false), showUpgradeModal);
 
     const checkLimitAndOpen = () => {
         const isFree = !user?.subscription_tier || user?.subscription_tier === 'free';
@@ -350,12 +355,12 @@ const ManagerDashboard = () => {
                                     const today = new Date();
                                     today.setHours(0, 0, 0, 0); // Reset to start of day
 
-                                    if (!event.date) {
+                                    const eventDate = parseLocalEventDate(event.date);
+                                    if (!eventDate) {
                                         // Events without dates show in upcoming
                                         return filter === 'upcoming';
                                     }
 
-                                    const eventDate = new Date(event.date);
                                     eventDate.setHours(0, 0, 0, 0);
 
                                     if (filter === 'upcoming') {
@@ -366,11 +371,12 @@ const ManagerDashboard = () => {
                                     return true;
                                 })
                                 .sort((a, b) => {
-                                    // Sort by date - upcoming events first
-                                    if (!a.date && !b.date) return 0;
-                                    if (!a.date) return 1;
-                                    if (!b.date) return -1;
-                                    return new Date(a.date) - new Date(b.date);
+                                    const dateA = parseLocalEventDate(a.date);
+                                    const dateB = parseLocalEventDate(b.date);
+                                    if (!dateA && !dateB) return 0;
+                                    if (!dateA) return 1;
+                                    if (!dateB) return -1;
+                                    return filter === 'past' ? dateB - dateA : dateA - dateB;
                                 })
                                 .map(event => {
                                     const isGuest = event.role === 'guest';
@@ -379,16 +385,17 @@ const ManagerDashboard = () => {
                                     const linkPath = (isGuest && !isSharedEvent) ? `/guest/event/${event.id}` : `/event/${event.id}`;
                                     
                                     const iconClass = isGuest ? 'guest' : (isSharedEvent ? 'shared' : 'host');
+                                    const parsedCardDate = parseLocalEventDate(event.date);
 
                                     return (
                                         <Link to={linkPath} key={event.id} className="event-list-item">
                                             {/* Icon Badge */}
                                             <div className={`event-list-icon ${iconClass}`}>
                                                 <span className="month">
-                                                    {event.date ? new Date(event.date).toLocaleString('default', { month: 'short' }) : 'TBD'}
+                                                    {parsedCardDate ? parsedCardDate.toLocaleString('default', { month: 'short' }) : 'TBD'}
                                                 </span>
                                                 <span className="day">
-                                                    {event.date ? new Date(event.date).getDate() : '?'}
+                                                    {parsedCardDate ? parsedCardDate.getDate() : '?'}
                                                 </span>
                                             </div>
 

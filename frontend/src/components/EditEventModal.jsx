@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
 import { X, Calendar, Clock, MapPin } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { useBackButton } from '../hooks/useBackButton';
 import { formatCleanVenueLine } from '../utils/inviteThemes';
 import './EditEventModal.css';
 
@@ -62,6 +63,8 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
     const [isSaving, setIsSaving] = useState(false);
     const [errorMessage, setErrorMessage] = useState('');
 
+    useBackButton(onClose, Boolean(isOpen && event));
+
     useEffect(() => {
         if (!isOpen || !event) return;
         setTitle(event.title || '');
@@ -70,7 +73,9 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
         setLocation(formatCleanVenueLine(event) || event.location || '');
         setDescription(event.description || '');
         setErrorMessage('');
-    }, [isOpen, event]);
+        // Depend only on isOpen + event.id so background polling does not reset fields mid-typing
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen, event?.id]);
 
     useEffect(() => {
         const dialog = dialogRef.current;
@@ -82,7 +87,7 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
         } else if (dialog.open) {
             dialog.close();
         }
-    }, [isOpen, event]);
+    }, [isOpen, Boolean(event)]);
 
     // Fallback light-dismiss for browsers without native <dialog closedby="any">
     const handleBackdropClick = (e) => {

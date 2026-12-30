@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useAuth } from './AuthContext';
 import { fetchWithRetry } from '../utils/fetchWithRetry';
@@ -6,14 +6,13 @@ import API_URL from '../config/api';
 
 const AppContext = createContext();
 
-// Temporarily hardcoded for testing - always use production backend
-
 export const AppProvider = ({ children }) => {
-    const { user } = useAuth();
+    const { user, logout } = useAuth();
     const [events, setEvents] = useState([]);
     const [contacts, setContacts] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
+    const isFetchingEventsRef = useRef(false);
 
     // Get auth token
     const getAuthHeaders = () => {
@@ -25,12 +24,18 @@ export const AppProvider = ({ children }) => {
     };
 
     const fetchEvents = async () => {
+        if (isFetchingEventsRef.current) return;
+        isFetchingEventsRef.current = true;
         try {
             const token = localStorage.getItem('token');
-            console.log('Fetching events, token exists:', !!token);
+            if (!token) {
+                setEvents([]);
+                setLoading(false);
+                return;
+            }
 
             // Guest users: load from localStorage
-            if (token?.startsWith('guest_')) {
+            if (token.startsWith('guest_')) {
                 const savedEvents = localStorage.getItem('guestEvents');
                 setEvents(savedEvents ? JSON.parse(savedEvents) : []);
                 setLoading(false);
@@ -38,29 +43,28 @@ export const AppProvider = ({ children }) => {
             }
 
             // Regular users: fetch from server
-            console.log('Fetching from server with headers');
             const res = await fetchWithRetry(`${API_URL}/events`, {
                 headers: getAuthHeaders()
-            }, 3, 30000);
-
-            console.log('Fetch response status:', res.status);
+            }, 2, 25000);
 
             if (!res.ok) {
                 if (res.status === 401) {
-                    console.error('401 Unauthorized - clearing token');
-                    localStorage.removeItem('token');
+                    console.error('401 Unauthorized - logging out cleanly');
                     setEvents([]);
+                    setContacts([]);
+                    logout?.();
                     return;
                 }
                 throw new Error('Failed to fetch events');
             }
             const data = await res.json();
-            console.log('Events fetched successfully:', data.length, 'events');
             setEvents(data);
+            setError(null);
         } catch (err) {
             console.error('Error fetching events:', err);
             setError('Could not connect to server. Backend may be starting up, please wait...');
         } finally {
+            isFetchingEventsRef.current = false;
             setLoading(false);
         }
     };
@@ -95,6 +99,9 @@ export const AppProvider = ({ children }) => {
         const token = localStorage.getItem('token');
 
         if (!token) {
+            setEvents([]);
+            setContacts([]);
+            setError(null);
             setLoading(false);
             return;
         }
@@ -109,22 +116,42 @@ export const AppProvider = ({ children }) => {
                     clearInterval(interval);
                     return;
                 }
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                    return;
+                }
                 fetchEvents();
-                fetchContacts();
-            }, 5000);
+            }, 30000);
+
+            const handleVisibility = () => {
+                if (
+                    typeof document !== 'undefined' &&
+                    document.visibilityState === 'visible' &&
+                    localStorage.getItem('token')
+                ) {
+                    fetchEvents();
+                }
+            };
+            if (typeof document !== 'undefined') {
+                document.addEventListener('visibilitychange', handleVisibility);
+            }
 
             const keepAliveInterval = setInterval(async () => {
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                    return;
+                }
                 try {
                     await fetch(`${API_URL}/health`, { method: 'GET' });
-                    console.log('Backend keep-alive ping sent');
-                } catch (err) {
-                    console.log('Keep-alive ping failed:', err);
+                } catch {
+                    // Ignore background keep-alive errors
                 }
             }, 240000);
 
             return () => {
                 clearInterval(interval);
                 clearInterval(keepAliveInterval);
+                if (typeof document !== 'undefined') {
+                    document.removeEventListener('visibilitychange', handleVisibility);
+                }
             };
         }
     }, [user]);
@@ -268,8 +295,9 @@ export const AppProvider = ({ children }) => {
         }
     };
 
-    const markGuestAttended = async (eventId, guestId, count = 1) => {
-        console.log('markGuestAttended called:', { eventId, guestId, count });
+    const markGuestAttended = async (eventId, guestId, count = 1, mode = 'set') => {
+        const safeCount = Math.max(1, parseInt(count, 10) || 1);
+        let previousGuestSnapshot = null;
 
         setEvents(prev => prev.map(event => {
             if (event.id === eventId) {
@@ -277,11 +305,25 @@ export const AppProvider = ({ children }) => {
                     ...event,
                     guests: event.guests.map(guest => {
                         if (guest.id === guestId) {
+                            previousGuestSnapshot = { ...guest };
+                            const existingCount =
+                                guest.actual_party_size ||
+                                guest.attended_count ||
+                                guest.attendedCount ||
+                                0;
+                            const nextCount =
+                                mode === 'add' && guest.attended
+                                    ? existingCount + safeCount
+                                    : safeCount;
+                            const nowIso = new Date().toISOString();
                             return {
                                 ...guest,
                                 attended: true,
-                                attendedCount: (guest.attendedCount || 0) + count,
-                                checkInTime: new Date().toISOString()
+                                actual_party_size: nextCount,
+                                attended_count: nextCount,
+                                attendedCount: nextCount,
+                                checked_in_at: nowIso,
+                                checkInTime: nowIso
                             };
                         }
                         return guest;
@@ -298,38 +340,31 @@ export const AppProvider = ({ children }) => {
                     'Content-Type': 'application/json',
                     'Authorization': `Bearer ${localStorage.getItem('token')}`
                 },
-                body: JSON.stringify({ count })
+                body: JSON.stringify({ count: safeCount, mode })
             });
 
             if (!response.ok) {
-                const error = await response.json();
+                const error = await response.json().catch(() => ({}));
                 console.error('Check-in API failed:', error);
                 throw new Error(error.error || 'Failed to check in guest');
             }
 
-            console.log('Check-in successful');
             await fetchEvents();
         } catch (error) {
             console.error('markGuestAttended error:', error);
-            setEvents(prev => prev.map(event => {
-                if (event.id === eventId) {
-                    return {
-                        ...event,
-                        guests: event.guests.map(guest => {
-                            if (guest.id === guestId) {
-                                return {
-                                    ...guest,
-                                    attended: false,
-                                    attendedCount: Math.max(0, (guest.attendedCount || 0) - count),
-                                    checkInTime: null
-                                };
-                            }
-                            return guest;
-                        })
-                    };
-                }
-                return event;
-            }));
+            if (previousGuestSnapshot) {
+                setEvents(prev => prev.map(event => {
+                    if (event.id === eventId) {
+                        return {
+                            ...event,
+                            guests: event.guests.map(guest =>
+                                guest.id === guestId ? previousGuestSnapshot : guest
+                            )
+                        };
+                    }
+                    return event;
+                }));
+            }
             throw error;
         }
     };

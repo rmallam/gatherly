@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useId } from 'react';
 import { Camera, Trash2, Download, X, Share2, Loader, Sparkles } from 'lucide-react';
 import API_URL from '../config/api';
+import { useBackButton } from '../hooks/useBackButton';
 import { compressImage } from '../utils/imageUtils';
 import { getGroupInviteUrl } from '../utils/inviteThemes';
 import './PartyPhotoAlbum.css';
@@ -32,6 +33,8 @@ const PartyPhotoAlbum = ({
     const [activePhoto, setActivePhoto] = useState(null);
     const [deletingId, setDeletingId] = useState(null);
 
+    useBackButton(() => setActivePhoto(null), Boolean(activePhoto));
+
     const isHost = mode === 'host';
     const accentColor = theme?.accent || '#818cf8';
     const buttonBg = theme?.buttonBg || 'linear-gradient(135deg, #6366f1, #8b5cf6)';
@@ -55,7 +58,7 @@ const PartyPhotoAlbum = ({
                     : '';
             const res = await fetch(
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/photos${qs}`,
-                { headers }
+                { headers, credentials: 'include' }
             );
             if (res.ok) {
                 const data = await res.json();
@@ -157,6 +160,7 @@ const PartyPhotoAlbum = ({
                     `${API_URL}/public/events/${encodeURIComponent(event.id)}/photos`,
                     {
                         method: 'POST',
+                        credentials: 'include',
                         headers,
                         body: JSON.stringify({
                             image: compressedDataUrl,
@@ -172,11 +176,12 @@ const PartyPhotoAlbum = ({
                 }
                 if (data.photo) {
                     uploadedPhotos.push(data.photo);
+                    // Append immediately so partial multi-photo upload failures never hide succeeded photos
+                    setPhotos((prev) => [data.photo, ...prev]);
                 }
             }
 
             if (uploadedPhotos.length > 0) {
-                setPhotos((prev) => [...uploadedPhotos.reverse(), ...prev]);
                 setCaption('');
                 setStatusMsg(
                     uploadedPhotos.length === 1
@@ -214,6 +219,7 @@ const PartyPhotoAlbum = ({
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/photos/${encodeURIComponent(photo.id)}${qs}`,
                 {
                     method: 'DELETE',
+                    credentials: 'include',
                     headers,
                 }
             );

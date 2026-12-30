@@ -238,6 +238,24 @@ export function getInviteTheme(themeId) {
     return INVITE_THEMES.find((t) => t.id === themeId) || INVITE_THEMES[1]; // midnight-neon default
 }
 
+/**
+ * Parses YYYY-MM-DD strings as local calendar dates (00:00 local time)
+ * instead of UTC midnight, preventing 1-day-early shifts in Western timezones.
+ */
+export function parseLocalEventDate(raw) {
+    if (!raw) return null;
+    if (raw instanceof Date) {
+        return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
+    }
+    const str = String(raw).trim();
+    const ymd = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (ymd) {
+        return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 0, 0, 0, 0);
+    }
+    const parsed = new Date(str);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function getPublicAppBaseUrl() {
     if (import.meta.env.VITE_APP_URL) {
         return import.meta.env.VITE_APP_URL.replace(/\/$/, '');
@@ -296,8 +314,9 @@ export function buildCleanWhatsAppInviteText(event, inviteUrl, guestName = '') {
         return `${leadEmoji} ${greeting}${design.whatsappBlurb}\n\n👉 ${inviteUrl}`;
     }
 
-    const dateStr = event?.date
-        ? new Date(event.date).toLocaleDateString('en-US', {
+    const parsedEventDate = parseLocalEventDate(event?.date);
+    const dateStr = parsedEventDate
+        ? parsedEventDate.toLocaleDateString('en-US', {
               weekday: 'short',
               month: 'short',
               day: 'numeric',
@@ -327,7 +346,7 @@ export function buildCleanWhatsAppInviteText(event, inviteUrl, guestName = '') {
 }
 
 function parseEventStartEndDates(event) {
-    const baseDate = event?.date ? new Date(event.date) : new Date(Date.now() + 7 * 86400000);
+    const baseDate = parseLocalEventDate(event?.date) || new Date(Date.now() + 7 * 86400000);
     const start = new Date(baseDate);
     const rawTime = event?.time || event?.data?.time || '';
 

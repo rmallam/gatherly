@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
     INVITE_THEMES,
     getInviteTheme,
+    parseLocalEventDate,
     buildCleanWhatsAppInviteText,
     buildGoogleCalendarUrl,
 } from '../../utils/inviteThemes';
@@ -56,5 +57,13 @@ describe('Invite Themes & Viral Share Helpers', () => {
         expect(url).toContain('action=TEMPLATE');
         expect(url).toContain('Founder+Dinner');
         expect(url).toContain('Melbourne');
+    });
+
+    it('parses YYYY-MM-DD strings as exact local calendar dates without UTC off-by-one shift', () => {
+        const parsed = parseLocalEventDate('2026-07-04');
+        expect(parsed).not.toBeNull();
+        expect(parsed.getFullYear()).toBe(2026);
+        expect(parsed.getMonth()).toBe(6); // July (0-indexed)
+        expect(parsed.getDate()).toBe(4);
     });
 });

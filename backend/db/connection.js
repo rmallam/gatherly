@@ -124,6 +124,10 @@ export async function initializeDatabase() {
                     );
                     CREATE INDEX IF NOT EXISTS idx_event_party_game_players_game
                         ON event_party_game_players(game_id, score DESC);
+
+                    ALTER TABLE notifications DROP CONSTRAINT IF EXISTS notifications_type_check;
+                    ALTER TABLE notifications ADD CONSTRAINT notifications_type_check
+                        CHECK (type IN ('guest_added', 'event_wall_post', 'rsvp_update', 'party_photo', 'event_reminder'));
                 `);
                 await client.query('SELECT 1 FROM shared_invite_backdrops LIMIT 1');
             } catch (err) {

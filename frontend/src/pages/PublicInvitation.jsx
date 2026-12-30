@@ -10,6 +10,7 @@ import QRGenerator from '../components/QRGenerator';
 import API_URL from '../config/api';
 import {
     getInviteTheme,
+    parseLocalEventDate,
     buildGoogleCalendarUrl,
     downloadIcsCalendarFile,
 } from '../utils/inviteThemes';
@@ -290,6 +291,7 @@ const PublicInvitation = () => {
             }
             const res = await fetch(`${API_URL}/public/events/${id}/guests/${guest.id}/extras`, {
                 method: 'PATCH',
+                credentials: 'include',
                 headers,
                 body: JSON.stringify({
                     guestToken: guestToken || undefined,
@@ -555,7 +557,7 @@ const PublicInvitation = () => {
                                 <div>
                                     <div style={{ fontSize: '0.74rem', opacity: 0.72, fontWeight: 600 }}>WHEN</div>
                                     <div style={{ fontSize: '0.96rem', fontWeight: 700 }}>
-                                        {new Date(event.date).toLocaleDateString('en-US', {
+                                        {(parseLocalEventDate(event.date) || new Date(event.date)).toLocaleDateString('en-US', {
                                             weekday: 'long',
                                             month: 'short',
                                             day: 'numeric',
@@ -698,9 +700,17 @@ const PublicInvitation = () => {
                                     setGuest(null);
                                     setGuestToken(null);
                                     setForceNewGuest(true);
+                                    setEditingExtras(false);
                                     setSelectedChoice('going');
                                     setGuestName('');
                                     setGuestPhone('');
+                                    setPartySize(1);
+                                    setDietary('None');
+                                    setGuestNote('');
+                                    setSongRequest('');
+                                    setBringingItem('');
+                                    setFeedbackBanner('');
+                                    setFormError('');
                                 }}
                                 style={{
                                     marginTop: '0.35rem',
@@ -820,6 +830,25 @@ const PublicInvitation = () => {
                         </button>
                     </div>
 
+                    {!guest && selectedChoice && !perks.allowOpenRsvp && (
+                        <div
+                            role="status"
+                            style={{
+                                marginTop: '0.95rem',
+                                padding: '0.8rem 0.95rem',
+                                borderRadius: 12,
+                                background: 'rgba(128, 128, 128, 0.14)',
+                                border: `1px solid ${theme.cardBorder}`,
+                                fontSize: '0.84rem',
+                                textAlign: 'center',
+                                color: theme.textSecondary,
+                                lineHeight: 1.5,
+                            }}
+                        >
+                            🔒 This is a private guest-list invitation. Please open the personal invite link sent directly to you by the host to confirm your RSVP.
+                        </div>
+                    )}
+
                     {/* Open-Link Self-RSVP Form (when visitor doesn't have a ticket yet) */}
                     {!guest && selectedChoice && perks.allowOpenRsvp && (
                         <form
@@ -906,7 +935,7 @@ const PublicInvitation = () => {
                                             <button
                                                 type="button"
                                                 aria-label="Increase party size"
-                                                onClick={() => setPartySize((p) => Math.min(10, p + 1))}
+                                                onClick={() => setPartySize((p) => Math.min(15, p + 1))}
                                                 style={{
                                                     width: 46,
                                                     height: 46,
@@ -1073,32 +1102,51 @@ const PublicInvitation = () => {
                                 >
                                     <div className="public-invite-field">
                                         <label htmlFor={`${uid}-edit-size`}>Party Size (Including You)</label>
-                                        <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                            {[1, 2, 3, 4, 5].map((num) => (
-                                                <button
-                                                    key={num}
-                                                    type="button"
-                                                    onClick={() => setPartySize(num)}
-                                                    style={{
-                                                        flex: 1,
-                                                        minHeight: 44,
-                                                        borderRadius: 10,
-                                                        border: `1px solid ${theme.cardBorder}`,
-                                                        background:
-                                                            partySize === num
-                                                                ? theme.buttonBg
-                                                                : 'rgba(128,128,128,0.15)',
-                                                        color:
-                                                            partySize === num
-                                                                ? theme.buttonText
-                                                                : theme.textPrimary,
-                                                        fontWeight: 700,
-                                                        cursor: 'pointer',
-                                                    }}
-                                                >
-                                                    {num === 1 ? '1' : `+${num - 1}`}
-                                                </button>
-                                            ))}
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                                            <button
+                                                type="button"
+                                                aria-label="Decrease party size"
+                                                onClick={() => setPartySize((p) => Math.max(1, p - 1))}
+                                                style={{
+                                                    width: 46,
+                                                    height: 46,
+                                                    borderRadius: 12,
+                                                    border: `1px solid ${theme.cardBorder}`,
+                                                    background: 'rgba(128,128,128,0.16)',
+                                                    color: theme.textPrimary,
+                                                    fontSize: '1.2rem',
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                −
+                                            </button>
+                                            <input
+                                                id={`${uid}-edit-size`}
+                                                type="text"
+                                                readOnly
+                                                value={`${partySize} ${partySize === 1 ? 'Guest (Just me)' : `Guests (Me + ${partySize - 1})`}`}
+                                                className="public-invite-input"
+                                                style={{ ...inputStyle, textAlign: 'center', fontWeight: 700 }}
+                                            />
+                                            <button
+                                                type="button"
+                                                aria-label="Increase party size"
+                                                onClick={() => setPartySize((p) => Math.min(15, p + 1))}
+                                                style={{
+                                                    width: 46,
+                                                    height: 46,
+                                                    borderRadius: 12,
+                                                    border: `1px solid ${theme.cardBorder}`,
+                                                    background: 'rgba(128,128,128,0.16)',
+                                                    color: theme.textPrimary,
+                                                    fontSize: '1.2rem',
+                                                    fontWeight: 700,
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                +
+                                            </button>
                                         </div>
                                     </div>
 
