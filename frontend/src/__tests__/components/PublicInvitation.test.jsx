@@ -290,4 +290,38 @@ describe('PublicInvitation Interactive Open-Link Guest Flow', () => {
             names: ['Rohit Malhotra'],
         });
     });
+
+    it('organizes RSVP, Games, Who’s Coming, and Photos into accessible tabs with keyboard and #games hash navigation', async () => {
+        render(
+            <MemoryRouter initialEntries={['/invite/evt-safari-5#games']}>
+                <Routes>
+                    <Route path="/invite/:id" element={<PublicInvitation />} />
+                </Routes>
+            </MemoryRouter>
+        );
+
+        expect(await screen.findByText("Aarav's Safari Adventure")).toBeInTheDocument();
+
+        const rsvpTab = screen.getByRole('tab', { name: /RSVP/i });
+        const gamesTab = screen.getByRole('tab', { name: /Games/i });
+        const guestsTab = screen.getByRole('tab', { name: /Who's Coming/i });
+        const photosTab = screen.getByRole('tab', { name: /Photos/i });
+
+        // #games hash opens the Games tab directly with calm pre-game waiting card
+        expect(gamesTab).toHaveAttribute('aria-selected', 'true');
+        expect(rsvpTab).toHaveAttribute('aria-selected', 'false');
+        expect(screen.getByText(/Waiting for the Host to Start a Game/i)).toBeVisible();
+
+        // Tap Who's Coming tab -> reveals guest wall & playlist cleanly
+        fireEvent.click(guestsTab);
+        expect(guestsTab).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByText(/Hakuna Matata/i)).toBeVisible();
+
+        // ArrowRight keyboard navigation moves from Who's Coming -> Photos tab
+        fireEvent.keyDown(screen.getByRole('tablist', { name: /Invitation sections/i }), {
+            key: 'ArrowRight',
+        });
+        expect(photosTab).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByText(/Shared Party Photo Album/i)).toBeVisible();
+    });
 });

@@ -172,23 +172,34 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
         expect(anonSnap.body.games[0].myPlayer).toBeUndefined();
         expect(anonSnap.body.games[0].leaderboard[0].playerKey).not.toBe(guestId);
 
-        // Premature claim before numbers are called is caught as a Bogey!
+        // Premature claim before numbers are called is caught as a Bogey (and enforces 12s anti-spam cooldown)!
         const bogeyRes = await request(app)
             .post(`/api/public/events/${eventId}/games/${gameId}/claim`)
+            .set('x-enforce-bogey-cooldown', '1')
             .send({ guestId, guestToken, prizeKey: 'top_line' });
         expect(bogeyRes.status).toBe(200);
         expect(bogeyRes.body.valid).toBe(false);
         expect(bogeyRes.body.bogey).toBe(true);
+        expect(bogeyRes.body.code).toBe('BOGEY_UNCALLED');
+        expect(bogeyRes.body.cooldownSeconds).toBe(12);
 
-        // Guest marks a valid number on their ticket
+        const spamClaimDuringCooldown = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/claim`)
+            .set('x-enforce-bogey-cooldown', '1')
+            .send({ guestId, guestToken, prizeKey: 'early_five' });
+        expect(spamClaimDuringCooldown.status).toBe(429);
+        expect(spamClaimDuringCooldown.body.code).toBe('BOGEY_COOLDOWN');
+        expect(spamClaimDuringCooldown.body.cooldownSeconds).toBeGreaterThan(0);
+
+        // Guest CANNOT mark an uncalled number green before the host calls it!
         const firstTicketNum = myTicket[0].find((n) => n !== null);
-        const markRes = await request(app)
+        const uncalledMarkRes = await request(app)
             .post(`/api/public/events/${eventId}/games/${gameId}/mark`)
             .send({ guestId, guestToken, number: firstTicketNum });
-        expect(markRes.status).toBe(200);
-        expect(markRes.body.marked).toContain(firstTicketNum);
+        expect(uncalledMarkRes.status).toBe(400);
+        expect(uncalledMarkRes.body.code).toBe('NUMBER_NOT_CALLED');
 
-        // Host calls numbers until Karan's top row is complete, then Karan claims Top Line!
+        // Host calls numbers until Karan's top row is complete
         const topRowTargets = new Set(myTicket[0].filter((n) => n !== null));
         let calledSet = new Set();
         while (![...topRowTargets].every((n) => calledSet.has(n))) {
@@ -198,6 +209,23 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
                 .send({ action: 'draw_number' });
             expect(drawRes.status).toBe(200);
             calledSet = new Set(drawRes.body.game.state.calledNumbers);
+        }
+
+        // Even after numbers are called, claiming WITHOUT tapping/marking them green on the ticket is rejected!
+        const unmarkedClaim = await request(app)
+            .post(`/api/public/events/${eventId}/games/${gameId}/claim`)
+            .send({ guestId, guestToken, prizeKey: 'top_line' });
+        expect(unmarkedClaim.status).toBe(200);
+        expect(unmarkedClaim.body.valid).toBe(false);
+        expect(unmarkedClaim.body.code).toBe('NUMBERS_NOT_MARKED');
+
+        // Guest actively marks all 5 called numbers on their top row, then claims Top Line!
+        for (const num of topRowTargets) {
+            const markRes = await request(app)
+                .post(`/api/public/events/${eventId}/games/${gameId}/mark`)
+                .send({ guestId, guestToken, number: num });
+            expect(markRes.status).toBe(200);
+            expect(markRes.body.marked).toContain(num);
         }
 
         const winClaim = await request(app)
@@ -436,21 +464,27 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
             .post(`/api/public/events/${eventId}/games/${tambolaId}/join`)
             .send({ guestId: meeraId, guestToken: meeraToken });
         const originalTicket = joinTambola.body.game.myPlayer.ticket;
-        const firstNumOnTicket = originalTicket[0].find((n) => n !== null);
-
-        await request(app)
-            .post(`/api/public/events/${eventId}/games/${tambolaId}/mark`)
-            .send({ guestId: meeraId, guestToken: meeraToken, number: firstNumOnTicket });
+        const ticketNumberSet = new Set(originalTicket.flat().filter((n) => n !== null));
 
         let calledBeforeSwitch = [];
-        for (let i = 0; i < 3; i += 1) {
+        let markedTicketNum = null;
+        while (!markedTicketNum || calledBeforeSwitch.length < 3) {
             const d = await request(app)
                 .post(`/api/events/${eventId}/games/${tambolaId}/action`)
                 .set('Authorization', `Bearer ${hostToken}`)
                 .send({ action: 'draw_number' });
             calledBeforeSwitch = d.body.game.state.calledNumbers;
+            if (!markedTicketNum) {
+                markedTicketNum =
+                    calledBeforeSwitch.find((n) => ticketNumberSet.has(n)) || null;
+            }
         }
-        expect(calledBeforeSwitch).toHaveLength(3);
+        expect(calledBeforeSwitch.length).toBeGreaterThanOrEqual(3);
+
+        const markCalled = await request(app)
+            .post(`/api/public/events/${eventId}/games/${tambolaId}/mark`)
+            .send({ guestId: meeraId, guestToken: meeraToken, number: markedTicketNum });
+        expect(markCalled.status).toBe(200);
 
         // 3. Host switches to Trivia Quiz WITHOUT finishing Tambola -> Tambola MUST stay 'paused' (NOT 'finished'!)
         const startQuiz = await request(app)
@@ -490,7 +524,7 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
         const autoPausedQuiz = meeraAfterResume.body.games.find((g) => g.id === quizId);
         expect(meeraAfterResume.body.activeGameId).toBe(tambolaId);
         expect(resumedGuestGame.myPlayer.ticket).toEqual(originalTicket);
-        expect(resumedGuestGame.myPlayer.marked).toContain(firstNumOnTicket);
+        expect(resumedGuestGame.myPlayer.marked).toContain(markedTicketNum);
         expect(autoPausedQuiz.status).toBe('paused');
     });
 

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useId, useRef } from 'react';
-import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import React, { useState, useEffect, useId, useRef, useCallback } from 'react';
+import { useParams, useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import confetti from 'canvas-confetti';
 import { useApp } from '../context/AppContext';
 import { FEATURES } from '../config/features';
@@ -78,15 +78,62 @@ function fireCelebrationConfetti() {
     }
 }
 
+function resolveInviteTabFromHash(hash) {
+    const clean = String(hash || '').toLowerCase();
+    if (clean === '#games' || clean === '#game') return 'games';
+    if (clean === '#photos' || clean === '#photo') return 'photos';
+    if (clean === '#guests' || clean === '#whos-coming') return 'guests';
+    return 'rsvp';
+}
+
 const PublicInvitation = () => {
     const { id } = useParams();
     const [searchParams, setSearchParams] = useSearchParams();
+    const location = useLocation();
     const urlGuestId = searchParams.get('guest');
     const uid = useId();
     const rsvpSectionRef = useRef(null);
+    const tabButtonRefs = useRef({});
 
     const navigate = useNavigate();
     const { fetchPublicEvent, submitPublicRSVP } = useApp();
+
+    const [activeTab, setActiveTab] = useState(() =>
+        resolveInviteTabFromHash(
+            location?.hash || (typeof window !== 'undefined' ? window.location.hash : '')
+        )
+    );
+    const [liveGameInfo, setLiveGameInfo] = useState({
+        hasLiveGame: false,
+        hasPausedGame: false,
+        activeTitle: null,
+        playerCount: 0,
+        status: null,
+    });
+
+    const selectInviteTab = useCallback((nextTabId) => {
+        setActiveTab(nextTabId);
+        if (typeof window !== 'undefined' && window.history?.replaceState) {
+            const url = new URL(window.location.href);
+            url.hash = nextTabId === 'rsvp' ? '' : `#${nextTabId}`;
+            window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+        }
+    }, []);
+
+    useEffect(() => {
+        if (location?.hash) {
+            setActiveTab(resolveInviteTabFromHash(location.hash));
+        }
+    }, [location?.hash]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return undefined;
+        const onHashChange = () => {
+            setActiveTab(resolveInviteTabFromHash(window.location.hash));
+        };
+        window.addEventListener('hashchange', onHashChange);
+        return () => window.removeEventListener('hashchange', onHashChange);
+    }, []);
 
     const [event, setEvent] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -150,6 +197,18 @@ const PublicInvitation = () => {
     const [formError, setFormError] = useState('');
     const [editingExtras, setEditingExtras] = useState(false);
     const [forceNewGuest, setForceNewGuest] = useState(false);
+
+    useEffect(() => {
+        if (!feedbackBanner) return undefined;
+        const t = setTimeout(() => setFeedbackBanner(''), 5500);
+        return () => clearTimeout(t);
+    }, [feedbackBanner]);
+
+    useEffect(() => {
+        if (!formError) return undefined;
+        const t = setTimeout(() => setFormError(''), 5500);
+        return () => clearTimeout(t);
+    }, [formError]);
 
     const storageKey = `hosteze_rsvp_guest_${id}`;
     const tokenStorageKey = `hosteze_rsvp_token_${id}`;
@@ -506,6 +565,70 @@ const PublicInvitation = () => {
         background: theme.isLight ? 'rgba(255,255,255,0.95)' : 'rgba(9, 13, 28, 0.72)',
         border: `1px solid ${theme.cardBorder}`,
         color: theme.textPrimary,
+    };
+
+    const photoCount = Array.isArray(event.partyPhotos) ? event.partyPhotos.length : 0;
+    const inviteTabs = [
+        {
+            id: 'rsvp',
+            label: '✉️ RSVP',
+            badge:
+                hasCompletedRsvp && currentStatus === 'going'
+                    ? '✓'
+                    : hasCompletedRsvp && currentStatus === 'maybe'
+                      ? '?'
+                      : null,
+        },
+        {
+            id: 'games',
+            label: '🎲 Games',
+            isLive: liveGameInfo.hasLiveGame,
+            badge: !liveGameInfo.hasLiveGame && liveGameInfo.hasPausedGame ? '⏸️' : null,
+        },
+        ...(perks.showGuestWall
+            ? [
+                  {
+                      id: 'guests',
+                      label: "👥 Who's Coming",
+                      badge:
+                          socialProof.goingCount > 0 ? String(socialProof.goingCount) : null,
+                  },
+              ]
+            : []),
+        ...(perks.enablePhotoWall
+            ? [
+                  {
+                      id: 'photos',
+                      label: '📸 Photos',
+                      badge: photoCount > 0 ? String(photoCount) : null,
+                  },
+              ]
+            : []),
+    ];
+
+    const resolvedActiveTab = inviteTabs.some((t) => t.id === activeTab) ? activeTab : 'rsvp';
+
+    const handleInviteTabKeyDown = (e) => {
+        const idx = inviteTabs.findIndex((t) => t.id === resolvedActiveTab);
+        if (idx < 0) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') {
+            nextIdx = (idx + 1) % inviteTabs.length;
+        } else if (e.key === 'ArrowLeft') {
+            nextIdx = (idx - 1 + inviteTabs.length) % inviteTabs.length;
+        } else if (e.key === 'Home') {
+            nextIdx = 0;
+        } else if (e.key === 'End') {
+            nextIdx = inviteTabs.length - 1;
+        }
+        if (nextIdx >= 0) {
+            e.preventDefault();
+            const nextTab = inviteTabs[nextIdx];
+            selectInviteTab(nextTab.id);
+            const btn = tabButtonRefs.current[nextTab.id];
+            btn?.focus?.();
+            btn?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        }
     };
 
     const renderPartyAndFoodControls = (idPrefix) => {
@@ -1089,6 +1212,101 @@ const PublicInvitation = () => {
                     </div>
                 </header>
 
+                {/* STICKY ACCESSIBLE INVITATION TABS (RSVP • Games • Who's Coming • Photos) */}
+                <div
+                    className="public-invite-tablist-shell"
+                    style={{
+                        background: theme.cardBg,
+                        border: `1px solid ${theme.cardBorder}`,
+                        color: theme.textPrimary,
+                        '--invite-tab-accent': theme.accent,
+                    }}
+                >
+                    <div
+                        role="tablist"
+                        aria-label="Invitation sections"
+                        className="public-invite-tablist"
+                        onKeyDown={handleInviteTabKeyDown}
+                    >
+                        {inviteTabs.map((tab) => {
+                            const selected = resolvedActiveTab === tab.id;
+                            return (
+                                <button
+                                    key={tab.id}
+                                    ref={(el) => {
+                                        tabButtonRefs.current[tab.id] = el;
+                                    }}
+                                    id={`${uid}-tab-${tab.id}`}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={selected}
+                                    aria-controls={`${uid}-panel-${tab.id}`}
+                                    tabIndex={selected ? 0 : -1}
+                                    className="public-invite-tab"
+                                    style={{
+                                        color: selected ? theme.accent : theme.textPrimary,
+                                    }}
+                                    onClick={() => selectInviteTab(tab.id)}
+                                >
+                                    <span>{tab.label}</span>
+                                    {tab.isLive && (
+                                        <span className="public-invite-tab-live-pill">
+                                            <span className="public-invite-tab-live-dot" />
+                                            LIVE
+                                        </span>
+                                    )}
+                                    {tab.badge && (
+                                        <span className="public-invite-tab-badge">{tab.badge}</span>
+                                    )}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
+                {/* ============================================================== */}
+                {/* TAB PANEL 1: RSVP, WHEN & WHERE + OPTIONAL DOOR QR PASS        */}
+                {/* ============================================================== */}
+                <div
+                    id={`${uid}-panel-rsvp`}
+                    role="tabpanel"
+                    aria-labelledby={`${uid}-tab-rsvp`}
+                    hidden={resolvedActiveTab !== 'rsvp'}
+                >
+                    <div className="public-invite-tabpanel-inner">
+                        {liveGameInfo.hasLiveGame && (
+                            <button
+                                type="button"
+                                onClick={() => selectInviteTab('games')}
+                                style={{
+                                    width: '100%',
+                                    minHeight: 48,
+                                    padding: '0.65rem 1rem',
+                                    borderRadius: 16,
+                                    border: '1.5px solid #10b981',
+                                    background:
+                                        'linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(99, 102, 241, 0.22))',
+                                    color: theme.textPrimary,
+                                    font: 'inherit',
+                                    fontSize: '0.86rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 8,
+                                    boxShadow: '0 10px 24px rgba(16, 185, 129, 0.2)',
+                                }}
+                            >
+                                <span>
+                                    🎲 {liveGameInfo.activeTitle || 'Live Party Game'} is LIVE now!
+                                </span>
+                                <span style={{ color: '#34d399', whiteSpace: 'nowrap' }}>
+                                    Play Now →
+                                </span>
+                            </button>
+                        )}
+
                 {/* 2. WHEN & WHERE + 1-TAP GUEST UTILITY PILLS */}
                 <section className="public-invite-glass-card" style={cardSurfaceStyle}>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', marginBottom: '1.1rem' }}>
@@ -1215,19 +1433,21 @@ const PublicInvitation = () => {
                         </a>
 
                         {perks.enablePhotoWall && (
-                            <a
-                                href="#photos"
+                            <button
+                                type="button"
+                                onClick={() => selectInviteTab('photos')}
                                 className="public-utility-pill"
                                 style={{
                                     background: 'rgba(128,128,128,0.15)',
                                     border: `1px solid ${theme.cardBorder}`,
                                     color: theme.textPrimary,
+                                    font: 'inherit',
                                     gridColumn: venue?.address ? 'span 2' : 'auto',
                                 }}
                             >
                                 <Camera size={16} style={{ color: theme.accent }} /> Party Photos
                                 {event.partyPhotos?.length > 0 ? ` (${event.partyPhotos.length})` : ''}
-                            </a>
+                            </button>
                         )}
                     </div>
                 </section>
@@ -1291,17 +1511,36 @@ const PublicInvitation = () => {
                             role="status"
                             aria-live="polite"
                             style={{
-                                padding: '0.7rem 0.9rem',
+                                padding: '0.65rem 0.9rem',
                                 borderRadius: 12,
                                 marginBottom: '0.9rem',
                                 background: 'rgba(16, 185, 129, 0.18)',
                                 border: '1px solid rgba(16, 185, 129, 0.45)',
                                 fontSize: '0.84rem',
                                 fontWeight: 700,
-                                textAlign: 'center',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
                             }}
                         >
-                            {feedbackBanner}
+                            <span>{feedbackBanner}</span>
+                            <button
+                                type="button"
+                                aria-label="Dismiss confirmation"
+                                onClick={() => setFeedbackBanner('')}
+                                style={{
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: 'inherit',
+                                    fontSize: '1.1rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    lineHeight: 1,
+                                }}
+                            >
+                                ×
+                            </button>
                         </div>
                     )}
 
@@ -1309,7 +1548,7 @@ const PublicInvitation = () => {
                         <div
                             role="alert"
                             style={{
-                                padding: '0.7rem 0.9rem',
+                                padding: '0.65rem 0.9rem',
                                 borderRadius: 12,
                                 marginBottom: '0.9rem',
                                 background: 'rgba(239, 68, 68, 0.18)',
@@ -1317,10 +1556,29 @@ const PublicInvitation = () => {
                                 color: '#fecaca',
                                 fontSize: '0.84rem',
                                 fontWeight: 600,
-                                textAlign: 'center',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
                             }}
                         >
-                            {formError}
+                            <span>{formError}</span>
+                            <button
+                                type="button"
+                                aria-label="Dismiss error"
+                                onClick={() => setFormError('')}
+                                style={{
+                                    background: 'transparent',
+                                    border: 'none',
+                                    color: 'inherit',
+                                    fontSize: '1.1rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    lineHeight: 1,
+                                }}
+                            >
+                                ×
+                            </button>
                         </div>
                     )}
 
@@ -1691,176 +1949,6 @@ const PublicInvitation = () => {
                     </section>
                 )}
 
-                {/* 5. LIVE SOCIAL PROOF, CROWD PLAYLIST & POTLUCK BOARD */}
-                {perks.showGuestWall &&
-                    (socialProof.goingCount > 0 ||
-                        socialProof.maybeCount > 0 ||
-                        socialProof.playlist?.length > 0 ||
-                        socialProof.potluckList?.length > 0) && (
-                        <section className="public-invite-glass-card" style={cardSurfaceStyle}>
-                            <div
-                                style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    marginBottom: '0.85rem',
-                                }}
-                            >
-                                <h3
-                                    style={{
-                                        margin: 0,
-                                        fontSize: '0.98rem',
-                                        fontWeight: 800,
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '0.45rem',
-                                    }}
-                                >
-                                    <Users size={18} style={{ color: theme.accent }} /> Who&apos;s Coming
-                                </h3>
-                                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: theme.accent }}>
-                                    {socialProof.goingCount} Going
-                                    {socialProof.maybeCount > 0 ? ` • ${socialProof.maybeCount} Maybe` : ''}
-                                </span>
-                            </div>
-
-                            {socialProof.attendees?.length > 0 && (
-                                <div className="attendee-avatar-strip" style={{ marginBottom: '0.85rem' }}>
-                                    {socialProof.attendees.slice(0, 12).map((att) => (
-                                        <div
-                                            key={att.id}
-                                            title={`${att.displayName}${att.partySize > 1 ? ` (+${att.partySize - 1})` : ''}`}
-                                            style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '0.4rem',
-                                                padding: '0.25rem 0.65rem 0.25rem 0.3rem',
-                                                borderRadius: 999,
-                                                background: 'rgba(128,128,128,0.16)',
-                                                border: `1px solid ${theme.cardBorder}`,
-                                                fontSize: '0.78rem',
-                                                fontWeight: 600,
-                                            }}
-                                        >
-                                            <span
-                                                className="attendee-avatar"
-                                                style={{
-                                                    width: 26,
-                                                    height: 26,
-                                                    fontSize: '0.68rem',
-                                                    background: theme.buttonBg,
-                                                    color: theme.buttonText,
-                                                }}
-                                            >
-                                                {att.initials}
-                                            </span>
-                                            <span>
-                                                {att.displayName}
-                                                {att.partySize > 1 ? ` +${att.partySize - 1}` : ''}
-                                            </span>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-
-                            {/* Hype Comments */}
-                            {socialProof.attendees?.some((a) => a.note) && (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '0.85rem' }}>
-                                    {socialProof.attendees
-                                        .filter((a) => a.note)
-                                        .slice(0, 5)
-                                        .map((a) => (
-                                            <div
-                                                key={`${a.id}-note`}
-                                                style={{
-                                                    padding: '0.55rem 0.75rem',
-                                                    borderRadius: 12,
-                                                    background: 'rgba(128,128,128,0.12)',
-                                                    fontSize: '0.83rem',
-                                                }}
-                                            >
-                                                <strong>{a.displayName}:</strong> &ldquo;{a.note}&rdquo;
-                                            </div>
-                                        ))}
-                                </div>
-                            )}
-
-                            {/* Crowd Song Requests */}
-                            {socialProof.playlist?.length > 0 && (
-                                <div style={{ marginTop: '0.75rem' }}>
-                                    <div
-                                        style={{
-                                            fontSize: '0.78rem',
-                                            fontWeight: 800,
-                                            textTransform: 'uppercase',
-                                            letterSpacing: '0.06em',
-                                            color: theme.accent,
-                                            marginBottom: '0.45rem',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '0.35rem',
-                                        }}
-                                    >
-                                        <Music size={14} /> Guest Song Requests
-                                    </div>
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                                        {socialProof.playlist.map((item, idx) => (
-                                            <span
-                                                key={idx}
-                                                style={{
-                                                    padding: '0.3rem 0.65rem',
-                                                    borderRadius: 999,
-                                                    background: 'rgba(128,128,128,0.14)',
-                                                    fontSize: '0.78rem',
-                                                }}
-                                            >
-                                                🎵 {item.song}{' '}
-                                                <span style={{ opacity: 0.7 }}>({item.by})</span>
-                                            </span>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-
-                            {/* Potluck Board */}
-                            {socialProof.potluckList?.length > 0 && (
-                                <div style={{ marginTop: '0.85rem' }}>
-                                    <div
-                                        style={{
-                                            fontSize: '0.78rem',
-                                            fontWeight: 800,
-                                            textTransform: 'uppercase',
-                                            letterSpacing: '0.06em',
-                                            color: theme.accent,
-                                            marginBottom: '0.45rem',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '0.35rem',
-                                        }}
-                                    >
-                                        <Utensils size={14} /> Potluck Table
-                                    </div>
-                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                                        {socialProof.potluckList.map((item, idx) => (
-                                            <span
-                                                key={idx}
-                                                style={{
-                                                    padding: '0.3rem 0.65rem',
-                                                    borderRadius: 999,
-                                                    background: 'rgba(128,128,128,0.14)',
-                                                    fontSize: '0.78rem',
-                                                }}
-                                            >
-                                                🍲 {item.item}{' '}
-                                                <span style={{ opacity: 0.7 }}>({item.by})</span>
-                                            </span>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </section>
-                    )}
-
                 {/* Optional Gallery Button */}
                 {FEATURES.GALLERY_TAB && (
                     <button
@@ -1880,6 +1968,349 @@ const PublicInvitation = () => {
                     >
                         <ImageIcon size={20} /> View Event Gallery
                     </button>
+                )}
+                    </div>
+                </div>
+
+                {/* ============================================================== */}
+                {/* TAB PANEL 2: LIVE PARTY GAMES ARENA                            */}
+                {/* ============================================================== */}
+                <div
+                    id={`${uid}-panel-games`}
+                    role="tabpanel"
+                    aria-labelledby={`${uid}-tab-games`}
+                    hidden={resolvedActiveTab !== 'games'}
+                >
+                    <div className="public-invite-tabpanel-inner">
+                        <PartyGamesArena
+                            event={event}
+                            mode="guest"
+                            embeddedInTab={true}
+                            isTabVisible={resolvedActiveTab === 'games'}
+                            guest={guest}
+                            guestToken={guestToken}
+                            theme={theme}
+                            onLiveGameChange={setLiveGameInfo}
+                            onGuestIdentified={(identifiedGuest, identifiedToken) => {
+                                if (!identifiedGuest) return;
+                                setGuest(identifiedGuest);
+                                hydrateGuestForm(identifiedGuest);
+                                setForceNewGuest(false);
+                                if (identifiedToken) {
+                                    setGuestToken(identifiedToken);
+                                }
+                                if (typeof window !== 'undefined' && identifiedGuest.id) {
+                                    window.localStorage?.setItem?.(storageKey, identifiedGuest.id);
+                                    if (identifiedToken) {
+                                        window.localStorage?.setItem?.(
+                                            tokenStorageKey,
+                                            identifiedToken
+                                        );
+                                    }
+                                    navigate(
+                                        `/invite/${id}?guest=${encodeURIComponent(identifiedGuest.id)}#games`,
+                                        { replace: true }
+                                    );
+                                }
+                            }}
+                            onRequireRsvp={() => {
+                                selectInviteTab('rsvp');
+                                if (!selectedChoice) {
+                                    setSelectedChoice('going');
+                                }
+                                setTimeout(() => {
+                                    rsvpSectionRef.current?.scrollIntoView?.({
+                                        behavior: 'smooth',
+                                        block: 'center',
+                                    });
+                                }, 40);
+                            }}
+                        />
+                    </div>
+                </div>
+
+                {/* ============================================================== */}
+                {/* TAB PANEL 3: WHO'S COMING, GUEST WALL, PLAYLIST & POTLUCK      */}
+                {/* ============================================================== */}
+                {perks.showGuestWall && (
+                    <div
+                        id={`${uid}-panel-guests`}
+                        role="tabpanel"
+                        aria-labelledby={`${uid}-tab-guests`}
+                        hidden={resolvedActiveTab !== 'guests'}
+                    >
+                        <div className="public-invite-tabpanel-inner">
+                            <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                                <div
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        marginBottom: '0.85rem',
+                                    }}
+                                >
+                                    <h3
+                                        style={{
+                                            margin: 0,
+                                            fontSize: '0.98rem',
+                                            fontWeight: 800,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            gap: '0.45rem',
+                                        }}
+                                    >
+                                        <Users size={18} style={{ color: theme.accent }} /> Who&apos;s Coming
+                                    </h3>
+                                    <span
+                                        style={{
+                                            fontSize: '0.82rem',
+                                            fontWeight: 700,
+                                            color: theme.accent,
+                                        }}
+                                    >
+                                        {socialProof.goingCount} Going
+                                        {socialProof.maybeCount > 0
+                                            ? ` • ${socialProof.maybeCount} Maybe`
+                                            : ''}
+                                    </span>
+                                </div>
+
+                                {socialProof.goingCount === 0 &&
+                                socialProof.maybeCount === 0 &&
+                                (!socialProof.playlist || socialProof.playlist.length === 0) &&
+                                (!socialProof.potluckList ||
+                                    socialProof.potluckList.length === 0) ? (
+                                    <div
+                                        style={{
+                                            padding: '0.95rem',
+                                            borderRadius: 14,
+                                            background: 'rgba(128, 128, 128, 0.1)',
+                                            textAlign: 'center',
+                                            fontSize: '0.85rem',
+                                            color: theme.textSecondary,
+                                        }}
+                                    >
+                                        <div style={{ fontSize: '1.35rem', marginBottom: 6 }}>
+                                            🥳
+                                        </div>
+                                        Be the first to RSVP Going, leave a hype note, or request a party song!
+                                    </div>
+                                ) : (
+                                    <>
+                                        {socialProof.attendees?.length > 0 && (
+                                            <div
+                                                className="attendee-avatar-strip"
+                                                style={{ marginBottom: '0.85rem' }}
+                                            >
+                                                {socialProof.attendees.slice(0, 16).map((att) => (
+                                                    <div
+                                                        key={att.id}
+                                                        title={`${att.displayName}${att.partySize > 1 ? ` (+${att.partySize - 1})` : ''}`}
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '0.4rem',
+                                                            padding:
+                                                                '0.25rem 0.65rem 0.25rem 0.3rem',
+                                                            borderRadius: 999,
+                                                            background:
+                                                                'rgba(128,128,128,0.16)',
+                                                            border: `1px solid ${theme.cardBorder}`,
+                                                            fontSize: '0.78rem',
+                                                            fontWeight: 600,
+                                                        }}
+                                                    >
+                                                        <span
+                                                            className="attendee-avatar"
+                                                            style={{
+                                                                width: 26,
+                                                                height: 26,
+                                                                fontSize: '0.68rem',
+                                                                background: theme.buttonBg,
+                                                                color: theme.buttonText,
+                                                            }}
+                                                        >
+                                                            {att.initials}
+                                                        </span>
+                                                        <span>
+                                                            {att.displayName}
+                                                            {att.partySize > 1
+                                                                ? ` +${att.partySize - 1}`
+                                                                : ''}
+                                                        </span>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+
+                                        {/* Hype Comments */}
+                                        {socialProof.attendees?.some((a) => a.note) && (
+                                            <div
+                                                style={{
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    gap: '0.45rem',
+                                                    marginBottom: '0.85rem',
+                                                }}
+                                            >
+                                                {socialProof.attendees
+                                                    .filter((a) => a.note)
+                                                    .slice(0, 8)
+                                                    .map((a) => (
+                                                        <div
+                                                            key={`${a.id}-note`}
+                                                            style={{
+                                                                padding: '0.55rem 0.75rem',
+                                                                borderRadius: 12,
+                                                                background:
+                                                                    'rgba(128,128,128,0.12)',
+                                                                fontSize: '0.83rem',
+                                                            }}
+                                                        >
+                                                            <strong>{a.displayName}:</strong>{' '}
+                                                            &ldquo;{a.note}&rdquo;
+                                                        </div>
+                                                    ))}
+                                            </div>
+                                        )}
+
+                                        {/* Crowd Song Requests */}
+                                        {socialProof.playlist?.length > 0 && (
+                                            <div style={{ marginTop: '0.75rem' }}>
+                                                <div
+                                                    style={{
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 800,
+                                                        textTransform: 'uppercase',
+                                                        letterSpacing: '0.06em',
+                                                        color: theme.accent,
+                                                        marginBottom: '0.45rem',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.35rem',
+                                                    }}
+                                                >
+                                                    <Music size={14} /> Guest Song Requests
+                                                </div>
+                                                <div
+                                                    style={{
+                                                        display: 'flex',
+                                                        flexWrap: 'wrap',
+                                                        gap: '0.4rem',
+                                                    }}
+                                                >
+                                                    {socialProof.playlist.map((item, idx) => (
+                                                        <span
+                                                            key={idx}
+                                                            style={{
+                                                                padding: '0.3rem 0.65rem',
+                                                                borderRadius: 999,
+                                                                background:
+                                                                    'rgba(128,128,128,0.14)',
+                                                                fontSize: '0.78rem',
+                                                            }}
+                                                        >
+                                                            🎵 {item.song}{' '}
+                                                            <span style={{ opacity: 0.7 }}>
+                                                                ({item.by})
+                                                            </span>
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+
+                                        {/* Potluck Board */}
+                                        {socialProof.potluckList?.length > 0 && (
+                                            <div style={{ marginTop: '0.85rem' }}>
+                                                <div
+                                                    style={{
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 800,
+                                                        textTransform: 'uppercase',
+                                                        letterSpacing: '0.06em',
+                                                        color: theme.accent,
+                                                        marginBottom: '0.45rem',
+                                                        display: 'flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.35rem',
+                                                    }}
+                                                >
+                                                    <Utensils size={14} /> Potluck Table
+                                                </div>
+                                                <div
+                                                    style={{
+                                                        display: 'flex',
+                                                        flexWrap: 'wrap',
+                                                        gap: '0.4rem',
+                                                    }}
+                                                >
+                                                    {socialProof.potluckList.map((item, idx) => (
+                                                        <span
+                                                            key={idx}
+                                                            style={{
+                                                                padding: '0.3rem 0.65rem',
+                                                                borderRadius: 999,
+                                                                background:
+                                                                    'rgba(128,128,128,0.14)',
+                                                                fontSize: '0.78rem',
+                                                            }}
+                                                        >
+                                                            🍲 {item.item}{' '}
+                                                            <span style={{ opacity: 0.7 }}>
+                                                                ({item.by})
+                                                            </span>
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+                            </section>
+                        </div>
+                    </div>
+                )}
+
+                {/* ============================================================== */}
+                {/* TAB PANEL 4: ZERO-LOGIN SHARED PARTY PHOTO ALBUM               */}
+                {/* ============================================================== */}
+                {perks.enablePhotoWall && (
+                    <div
+                        id={`${uid}-panel-photos`}
+                        role="tabpanel"
+                        aria-labelledby={`${uid}-tab-photos`}
+                        hidden={resolvedActiveTab !== 'photos'}
+                    >
+                        <div className="public-invite-tabpanel-inner">
+                            <section className="public-invite-glass-card" style={cardSurfaceStyle}>
+                                <PartyPhotoAlbum
+                                    event={event}
+                                    mode="guest"
+                                    guest={guest}
+                                    guestToken={guestToken}
+                                    initialPhotos={
+                                        Array.isArray(event.partyPhotos)
+                                            ? event.partyPhotos
+                                            : null
+                                    }
+                                    theme={theme}
+                                    onRequireRsvp={() => {
+                                        selectInviteTab('rsvp');
+                                        if (!selectedChoice) {
+                                            setSelectedChoice('going');
+                                        }
+                                        setTimeout(() => {
+                                            rsvpSectionRef.current?.scrollIntoView?.({
+                                                behavior: 'smooth',
+                                                block: 'center',
+                                            });
+                                        }, 40);
+                                    }}
+                                />
+                            </section>
+                        </div>
+                    </div>
                 )}
 
                 {showGallery && (
@@ -1921,67 +2352,6 @@ const PublicInvitation = () => {
                             <GalleryTab event={event} />
                         </div>
                     </div>
-                )}
-
-                {/* 5A. ZERO-LOGIN LIVE PARTY GAMES ARENA (Auto-renders only when Host starts a game or #games is opened) */}
-                <PartyGamesArena
-                    event={event}
-                    mode="guest"
-                    guest={guest}
-                    guestToken={guestToken}
-                    theme={theme}
-                    onGuestIdentified={(identifiedGuest, identifiedToken) => {
-                        if (!identifiedGuest) return;
-                        setGuest(identifiedGuest);
-                        hydrateGuestForm(identifiedGuest);
-                        setForceNewGuest(false);
-                        if (identifiedToken) {
-                            setGuestToken(identifiedToken);
-                        }
-                        if (typeof window !== 'undefined' && identifiedGuest.id) {
-                            window.localStorage?.setItem?.(storageKey, identifiedGuest.id);
-                            if (identifiedToken) {
-                                window.localStorage?.setItem?.(tokenStorageKey, identifiedToken);
-                            }
-                            const currentHash = window.location.hash || '#games';
-                            navigate(
-                                `/invite/${id}?guest=${encodeURIComponent(identifiedGuest.id)}${currentHash}`,
-                                { replace: true }
-                            );
-                        }
-                    }}
-                    onRequireRsvp={() => {
-                        if (!selectedChoice) {
-                            setSelectedChoice('going');
-                        }
-                        rsvpSectionRef.current?.scrollIntoView?.({
-                            behavior: 'smooth',
-                            block: 'center',
-                        });
-                    }}
-                />
-
-                {/* 5B. ZERO-LOGIN SHARED PARTY PHOTO ALBUM */}
-                {perks.enablePhotoWall && (
-                    <section className="public-invite-glass-card" style={cardSurfaceStyle}>
-                        <PartyPhotoAlbum
-                            event={event}
-                            mode="guest"
-                            guest={guest}
-                            guestToken={guestToken}
-                            initialPhotos={Array.isArray(event.partyPhotos) ? event.partyPhotos : null}
-                            theme={theme}
-                            onRequireRsvp={() => {
-                                if (!selectedChoice) {
-                                    setSelectedChoice('going');
-                                }
-                                rsvpSectionRef.current?.scrollIntoView?.({
-                                    behavior: 'smooth',
-                                    block: 'center',
-                                });
-                            }}
-                        />
-                    </section>
                 )}
 
                 {/* 6. PEAK-DOPAMINE POST-RSVP VIRAL GROWTH HOOK */}

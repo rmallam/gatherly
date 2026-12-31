@@ -491,23 +491,64 @@ export function generateTambolaTicket() {
     return ticket;
 }
 
-export function verifyTambolaPrizeClaim(ticket, calledNumbers = [], prizeKey) {
+export function verifyTambolaPrizeClaim(
+    ticket,
+    calledNumbers = [],
+    prizeKey,
+    markedNumbers = null
+) {
     if (!Array.isArray(ticket) || ticket.length !== 3) {
         return { valid: false, reason: 'Invalid ticket structure', verifiedNumbers: [] };
     }
     const calledSet = new Set((calledNumbers || []).map((n) => Number(n)));
+    const markedSet = Array.isArray(markedNumbers)
+        ? new Set(markedNumbers.map((n) => Number(n)))
+        : null;
     const rowNums = (r) => (ticket[r] || []).filter((n) => Number.isInteger(n));
     const allNums = [...rowNums(0), ...rowNums(1), ...rowNums(2)];
 
     let targetNums = [];
     if (prizeKey === 'early_five') {
-        const matched = allNums.filter((n) => calledSet.has(n)).sort((a, b) => a - b);
+        const calledMatched = allNums.filter((n) => calledSet.has(n)).sort((a, b) => a - b);
+        if (!markedSet) {
+            return {
+                valid: calledMatched.length >= 5,
+                hitCount: calledMatched.length,
+                requiredCount: 5,
+                missingCount: Math.max(0, 5 - calledMatched.length),
+                verifiedNumbers: calledMatched,
+            };
+        }
+        const markedAndCalled = calledMatched.filter((n) => markedSet.has(n));
+        if (calledMatched.length < 5) {
+            return {
+                valid: false,
+                reason: 'uncalled',
+                hitCount: calledMatched.length,
+                markedHitCount: markedAndCalled.length,
+                requiredCount: 5,
+                missingCount: Math.max(0, 5 - calledMatched.length),
+                verifiedNumbers: markedAndCalled,
+            };
+        }
+        if (markedAndCalled.length < 5) {
+            return {
+                valid: false,
+                reason: 'unmarked',
+                unmarkedCalledCount: 5 - markedAndCalled.length,
+                hitCount: markedAndCalled.length,
+                calledHitCount: calledMatched.length,
+                requiredCount: 5,
+                missingCount: 5 - markedAndCalled.length,
+                verifiedNumbers: markedAndCalled,
+            };
+        }
         return {
-            valid: matched.length >= 5,
-            hitCount: matched.length,
+            valid: true,
+            hitCount: markedAndCalled.length,
             requiredCount: 5,
-            missingCount: Math.max(0, 5 - matched.length),
-            verifiedNumbers: matched,
+            missingCount: 0,
+            verifiedNumbers: markedAndCalled,
         };
     } else if (prizeKey === 'top_line') {
         targetNums = rowNums(0);
@@ -527,15 +568,61 @@ export function verifyTambolaPrizeClaim(ticket, calledNumbers = [], prizeKey) {
         return { valid: false, reason: 'Unknown prize category', verifiedNumbers: [] };
     }
 
-    const matched = targetNums.filter((n) => calledSet.has(n)).sort((a, b) => a - b);
-    const missing = targetNums.filter((n) => !calledSet.has(n));
+    const calledMatched = targetNums.filter((n) => calledSet.has(n)).sort((a, b) => a - b);
+    const uncalledMissing = targetNums.filter((n) => !calledSet.has(n));
+    if (!markedSet) {
+        return {
+            valid: targetNums.length > 0 && uncalledMissing.length === 0,
+            hitCount: calledMatched.length,
+            requiredCount: targetNums.length,
+            missingCount: uncalledMissing.length,
+            verifiedNumbers: calledMatched,
+        };
+    }
+
+    const markedAndCalled = calledMatched.filter((n) => markedSet.has(n));
+    if (uncalledMissing.length > 0) {
+        return {
+            valid: false,
+            reason: 'uncalled',
+            hitCount: calledMatched.length,
+            markedHitCount: markedAndCalled.length,
+            requiredCount: targetNums.length,
+            missingCount: uncalledMissing.length,
+            verifiedNumbers: markedAndCalled,
+        };
+    }
+    if (markedAndCalled.length < targetNums.length) {
+        return {
+            valid: false,
+            reason: 'unmarked',
+            unmarkedCalledCount: targetNums.length - markedAndCalled.length,
+            hitCount: markedAndCalled.length,
+            calledHitCount: calledMatched.length,
+            requiredCount: targetNums.length,
+            missingCount: targetNums.length - markedAndCalled.length,
+            verifiedNumbers: markedAndCalled,
+        };
+    }
+
     return {
-        valid: targetNums.length > 0 && missing.length === 0,
-        hitCount: matched.length,
+        valid: targetNums.length > 0,
+        hitCount: markedAndCalled.length,
         requiredCount: targetNums.length,
-        missingCount: missing.length,
-        verifiedNumbers: matched,
+        missingCount: 0,
+        verifiedNumbers: markedAndCalled,
     };
+}
+
+// Per-player Bogey anti-spam cooldown tracker (`${gameId}:${guestId}` -> expiresAtMs)
+const TAMBOLA_BOGEY_COOLDOWN_MS = 12_000;
+const tambolaBogeyCooldowns = new Map();
+
+function shouldEnforceBogeyCooldown(req) {
+    return (
+        process.env.NODE_ENV !== 'test' ||
+        req.headers?.['x-enforce-bogey-cooldown'] === '1'
+    );
 }
 
 // ============================================================================
@@ -1572,6 +1659,15 @@ router.post(
                 return res.status(400).json({ error: 'Invalid Tambola number' });
             }
 
+            const gameRes = await query(
+                'SELECT status, game_type, state FROM event_party_games WHERE id = $1 AND event_id = $2',
+                [gameId, eventId]
+            );
+            if (gameRes.rows.length === 0) {
+                return res.status(404).json({ error: 'Game not found' });
+            }
+            const game = gameRes.rows[0];
+
             const playerRes = await query(
                 'SELECT * FROM event_party_game_players WHERE game_id = $1 AND guest_id = $2',
                 [gameId, guest.id]
@@ -1585,10 +1681,22 @@ router.post(
                 return res.status(400).json({ error: 'Number is not on your ticket.' });
             }
 
-            const currentMarked = new Set(Array.isArray(player.marked) ? player.marked : []);
+            const calledSet = new Set(
+                ((game.state && game.state.calledNumbers) || []).map((n) => Number(n))
+            );
+            const currentMarked = new Set(
+                (Array.isArray(player.marked) ? player.marked : []).map((n) => Number(n))
+            );
             if (currentMarked.has(num)) {
                 currentMarked.delete(num);
             } else {
+                if (!calledSet.has(num)) {
+                    return res.status(400).json({
+                        error: `Number ${num} hasn't been called yet! Listen to the caller.`,
+                        code: 'NUMBER_NOT_CALLED',
+                        number: num,
+                    });
+                }
                 currentMarked.add(num);
             }
             const updatedMarked = [...currentMarked];
@@ -1621,6 +1729,20 @@ router.post(
             const prizeDef = TAMBOLA_PRIZE_DEFS.find((p) => p.key === prizeKey);
             if (!prizeDef) {
                 return res.status(400).json({ error: 'Invalid Tambola prize category' });
+            }
+
+            const enforceCooldown = shouldEnforceBogeyCooldown(req);
+            const cooldownKey = `${gameId}:${guest.id}`;
+            if (enforceCooldown) {
+                const expiresAt = tambolaBogeyCooldowns.get(cooldownKey) || 0;
+                if (expiresAt > Date.now()) {
+                    const remSec = Math.max(1, Math.ceil((expiresAt - Date.now()) / 1000));
+                    return res.status(429).json({
+                        error: `⏳ Bogey penalty! Wait ${remSec}s and mark your ticket carefully before claiming again.`,
+                        code: 'BOGEY_COOLDOWN',
+                        cooldownSeconds: remSec,
+                    });
+                }
             }
 
             const claimTx = await transaction(async (client) => {
@@ -1681,22 +1803,30 @@ router.post(
                 const verification = verifyTambolaPrizeClaim(
                     player.ticket,
                     state.calledNumbers || [],
-                    prizeKey
+                    prizeKey,
+                    Array.isArray(player.marked) ? player.marked : []
                 );
 
                 if (!verification.valid) {
+                    const isUnmarkedReason = verification.reason === 'unmarked';
+                    const cooldownSec = !isUnmarkedReason && enforceCooldown ? 12 : 0;
                     return {
                         status: 200,
                         isBogey: true,
+                        triggerCooldown: !isUnmarkedReason && enforceCooldown,
                         body: {
                             success: false,
                             valid: false,
                             bogey: true,
+                            code: isUnmarkedReason ? 'NUMBERS_NOT_MARKED' : 'BOGEY_UNCALLED',
+                            cooldownSeconds: cooldownSec,
                             hitCount: verification.hitCount,
                             requiredCount: verification.requiredCount,
                             missingCount: verification.missingCount,
                             verifiedNumbers: verification.verifiedNumbers,
-                            message: `Oops — Bogey! Server checked your ticket against called numbers: ${verification.hitCount}/${verification.requiredCount} matched (${verification.missingCount} not called yet).`,
+                            message: isUnmarkedReason
+                                ? `✏️ Tap & mark your called numbers green on your ticket first! (${verification.hitCount}/${verification.requiredCount} marked on your ticket).`
+                                : `Oops — Bogey! Only ${verification.hitCount}/${verification.requiredCount} numbers for ${prizeDef.label} have been called (${verification.missingCount} not called yet).${cooldownSec ? ' Wait 12s before claiming again.' : ''}`,
                         },
                     };
                 }
@@ -1761,6 +1891,12 @@ router.post(
                 return res.status(claimTx.status).json(claimTx.body);
             }
             if (claimTx.isBogey) {
+                if (claimTx.triggerCooldown) {
+                    tambolaBogeyCooldowns.set(
+                        cooldownKey,
+                        Date.now() + TAMBOLA_BOGEY_COOLDOWN_MS
+                    );
+                }
                 return res.status(200).json(claimTx.body);
             }
 

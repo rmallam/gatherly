@@ -97,7 +97,15 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
         expect(screen.getByText(/Game Paused • Auto-Verified by HostEze/i)).toBeInTheDocument();
         expect(screen.getByText('✓ 45')).toBeInTheDocument();
         expect(screen.getByText(/Vikram R.'s Ticket/i)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: '22' })).toBeInTheDocument();
+        const calledBtn = screen.getByRole('button', { name: '22' });
+        const uncalledBtn = screen.getByRole('button', { name: '88' });
+        expect(calledBtn).not.toHaveClass('tambola-cell-called');
+        expect(uncalledBtn).toHaveAttribute('aria-pressed', 'false');
+
+        // Tapping uncalled number 88 MUST NOT mark it green and shows inline ticket hint!
+        fireEvent.click(uncalledBtn);
+        expect(uncalledBtn).toHaveAttribute('aria-pressed', 'false');
+        expect(screen.getByText(/88 hasn't been called yet/i)).toBeInTheDocument();
     });
 
     it('renders Host Games Console tabs ($0 Tambola, Trivia Packs, Lucky Wheel) and launches Tambola', async () => {

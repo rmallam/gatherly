@@ -139,6 +139,48 @@ function speakAnnouncement(text, enabled) {
     playFallbackChime();
 }
 
+function getTambolaPrizeProgress(ticket, marked = [], calledNumbers = [], prizeKey) {
+    if (!Array.isArray(ticket) || ticket.length !== 3) {
+        return { markedCount: 0, requiredCount: 5, isReady: false };
+    }
+    const calledSet = new Set((calledNumbers || []).map((n) => Number(n)));
+    const markedSet = new Set((marked || []).map((n) => Number(n)));
+    const isValidMark = (n) => calledSet.has(n) && markedSet.has(n);
+    const rowNums = (r) => (ticket[r] || []).filter((n) => Number.isInteger(n));
+    const allNums = [...rowNums(0), ...rowNums(1), ...rowNums(2)];
+
+    if (prizeKey === 'early_five') {
+        const hits = allNums.filter(isValidMark).length;
+        return {
+            markedCount: Math.min(5, hits),
+            requiredCount: 5,
+            isReady: hits >= 5,
+        };
+    }
+
+    let targets = [];
+    if (prizeKey === 'top_line') targets = rowNums(0);
+    else if (prizeKey === 'middle_line') targets = rowNums(1);
+    else if (prizeKey === 'bottom_line') targets = rowNums(2);
+    else if (prizeKey === 'four_corners') {
+        const top = rowNums(0);
+        const bottom = rowNums(2);
+        targets = [top[0], top[top.length - 1], bottom[0], bottom[bottom.length - 1]].filter((n) =>
+            Number.isInteger(n)
+        );
+    } else if (prizeKey === 'full_house') {
+        targets = allNums;
+    }
+
+    const markedCount = targets.filter(isValidMark).length;
+    const requiredCount = targets.length;
+    return {
+        markedCount,
+        requiredCount,
+        isReady: requiredCount > 0 && markedCount >= requiredCount,
+    };
+}
+
 /**
  * Live Interactive Party Games Hub & Zero-Login Guest Arena
  * - mode="host": Host game launcher & live caller controller (Tambola, Trivia, Lucky Wheel)
@@ -148,11 +190,13 @@ const PartyGamesArena = ({
     event,
     mode = 'guest',
     isTabVisible = true,
+    embeddedInTab = false,
     guest = null,
     guestToken = null,
     theme = null,
     onRequireRsvp = null,
     onGuestIdentified = null,
+    onLiveGameChange = null,
 }) => {
     const uid = useId();
     const isHost = mode === 'host';
@@ -164,6 +208,9 @@ const PartyGamesArena = ({
     const [busyAction, setBusyAction] = useState(false);
     const [bannerMsg, setBannerMsg] = useState('');
     const [errorMsg, setErrorMsg] = useState('');
+    const [ticketHint, setTicketHint] = useState('');
+    const [rejectedCellNum, setRejectedCellNum] = useState(null);
+    const [claimCooldownSec, setClaimCooldownSec] = useState(0);
     const [copiedLink, setCopiedLink] = useState(false);
     const [copiedGuestLinkId, setCopiedGuestLinkId] = useState(null);
     const [quickJoinName, setQuickJoinName] = useState('');
@@ -603,6 +650,60 @@ const PartyGamesArena = ({
         }
     };
 
+    // Auto-clear transient status/error banners and ticket hints so old errors never clutter the game screen
+    useEffect(() => {
+        if (!bannerMsg) return undefined;
+        const t = setTimeout(() => setBannerMsg(''), 4800);
+        return () => clearTimeout(t);
+    }, [bannerMsg]);
+
+    useEffect(() => {
+        if (!errorMsg) return undefined;
+        const t = setTimeout(() => setErrorMsg(''), 4800);
+        return () => clearTimeout(t);
+    }, [errorMsg]);
+
+    useEffect(() => {
+        if (!ticketHint) return undefined;
+        const t = setTimeout(() => setTicketHint(''), 2600);
+        return () => clearTimeout(t);
+    }, [ticketHint]);
+
+    useEffect(() => {
+        if (rejectedCellNum === null) return undefined;
+        const t = setTimeout(() => setRejectedCellNum(null), 650);
+        return () => clearTimeout(t);
+    }, [rejectedCellNum]);
+
+    useEffect(() => {
+        if (claimCooldownSec <= 0) return undefined;
+        const hasTimer = claimCooldownSec > 0;
+        if (!hasTimer) return undefined;
+        const t = setInterval(() => {
+            setClaimCooldownSec((prev) => (prev <= 1 ? 0 : prev - 1));
+        }, 1000);
+        return () => clearInterval(t);
+    }, [claimCooldownSec > 0]);
+
+    // Notify parent invitation tabs whenever a game goes live or pauses so the Games tab badge stays live
+    useEffect(() => {
+        if (typeof onLiveGameChange !== 'function') return;
+        onLiveGameChange({
+            hasLiveGame: Boolean(liveGame),
+            hasPausedGame: pausedGames.length > 0,
+            activeTitle: liveGame?.title || pausedGames[0]?.title || null,
+            playerCount: liveGame?.playerCount || 0,
+            status: liveGame?.status || (pausedGames.length > 0 ? 'paused' : null),
+        });
+    }, [
+        onLiveGameChange,
+        liveGame?.id,
+        liveGame?.status,
+        liveGame?.title,
+        liveGame?.playerCount,
+        pausedGames.length,
+    ]);
+
     // Auto-pause auto-caller (and pause live Tambola) if Host navigates away from the Games tab in EventDetailsTabs
     useEffect(() => {
         if (!isHost || isTabVisible) return;
@@ -632,7 +733,7 @@ const PartyGamesArena = ({
     const urlWantsGames =
         typeof window !== 'undefined' && window.location?.hash === '#games';
 
-    if (!isHost && !hasVisibleGuestGame && !urlWantsGames) {
+    if (!isHost && !hasVisibleGuestGame && !urlWantsGames && !embeddedInTab) {
         return null;
     }
 
@@ -897,6 +998,16 @@ const PartyGamesArena = ({
 
     const handleGuestToggleMark = async (num) => {
         if (!activeGame || !guest?.id || !guestToken) return;
+        const alreadyMarked = (activeGame.myPlayer?.marked || []).includes(num);
+        const calledSet = new Set(
+            (activeGame.state?.calledNumbers || []).map((n) => Number(n))
+        );
+        if (!alreadyMarked && !calledSet.has(Number(num))) {
+            setRejectedCellNum(num);
+            setTicketHint(`👀 ${num} hasn't been called yet! Listen for the caller.`);
+            return;
+        }
+        setTicketHint('');
         try {
             const res = await fetch(
                 `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/mark`,
@@ -907,14 +1018,19 @@ const PartyGamesArena = ({
                     body: JSON.stringify({ guestId: guest.id, guestToken, number: num }),
                 }
             );
+            const data = await res.json().catch(() => ({}));
             if (res.ok) {
-                const data = await res.json();
                 setGames((prev) =>
                     prev.map((g) =>
                         g.id === activeGame.id && g.myPlayer
                             ? { ...g, myPlayer: { ...g.myPlayer, marked: data.marked } }
                             : g
                     )
+                );
+            } else if (data?.code === 'NUMBER_NOT_CALLED') {
+                setRejectedCellNum(num);
+                setTicketHint(
+                    data.error || `👀 ${num} hasn't been called yet! Listen for the caller.`
                 );
             }
         } catch {
@@ -924,6 +1040,12 @@ const PartyGamesArena = ({
 
     const handleGuestClaimPrize = async (prizeKey) => {
         if (!activeGame || !ensureGuestReady()) return;
+        if (claimCooldownSec > 0) {
+            setTicketHint(
+                `⏳ Bogey cooldown: wait ${claimCooldownSec}s and mark your called numbers first!`
+            );
+            return;
+        }
         setBusyAction(true);
         setErrorMsg('');
         setBannerMsg('');
@@ -938,13 +1060,31 @@ const PartyGamesArena = ({
                 }
             );
             const data = await res.json();
+            if (res.status === 429 && data?.code === 'BOGEY_COOLDOWN') {
+                const cd = Number(data.cooldownSeconds) || 12;
+                setClaimCooldownSec(cd);
+                setTicketHint(data.error || `⏳ Wait ${cd}s before claiming again!`);
+                return;
+            }
             if (!res.ok) throw new Error(data.error || 'Claim check failed');
             if (data.valid) {
                 fireGameConfetti();
+                setTicketHint('');
                 setBannerMsg(data.message || '🎉 Prize claimed!');
                 await fetchGamesSnapshot();
             } else {
-                setErrorMsg(data.message || 'Not quite yet — check called numbers!');
+                if (data.code === 'NUMBERS_NOT_MARKED') {
+                    setTicketHint(
+                        data.message ||
+                            '✏️ Tap & mark your called numbers green on your ticket before claiming!'
+                    );
+                } else {
+                    const cd = Number(data.cooldownSeconds) || 12;
+                    setClaimCooldownSec(cd);
+                    setErrorMsg(
+                        data.message || 'Not quite yet — listen for your numbers and mark them first!'
+                    );
+                }
             }
         } catch (err) {
             setErrorMsg(err.message);
@@ -1335,16 +1475,38 @@ const PartyGamesArena = ({
                 <div
                     role="status"
                     style={{
-                        padding: '0.65rem 0.85rem',
+                        padding: '0.6rem 0.85rem',
                         borderRadius: 12,
                         background: 'rgba(16, 185, 129, 0.16)',
                         border: '1px solid rgba(16, 185, 129, 0.4)',
                         color: theme?.isLight ? '#065f46' : '#a7f3d0',
                         fontSize: '0.84rem',
                         fontWeight: 700,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
                     }}
                 >
-                    {bannerMsg}
+                    <span>{bannerMsg}</span>
+                    <button
+                        type="button"
+                        aria-label="Dismiss status message"
+                        onClick={() => setBannerMsg('')}
+                        style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'inherit',
+                            fontSize: '1.1rem',
+                            fontWeight: 800,
+                            lineHeight: 1,
+                            cursor: 'pointer',
+                            padding: '2px 4px',
+                            opacity: 0.8,
+                        }}
+                    >
+                        ×
+                    </button>
                 </div>
             )}
 
@@ -1352,16 +1514,72 @@ const PartyGamesArena = ({
                 <div
                     role="alert"
                     style={{
-                        padding: '0.65rem 0.85rem',
+                        padding: '0.6rem 0.85rem',
                         borderRadius: 12,
                         background: 'rgba(239, 68, 68, 0.15)',
                         border: '1px solid rgba(239, 68, 68, 0.42)',
                         color: theme?.isLight ? '#991b1b' : '#fecaca',
                         fontSize: '0.84rem',
                         fontWeight: 600,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
                     }}
                 >
-                    {errorMsg}
+                    <span>{errorMsg}</span>
+                    <button
+                        type="button"
+                        aria-label="Dismiss alert message"
+                        onClick={() => setErrorMsg('')}
+                        style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'inherit',
+                            fontSize: '1.1rem',
+                            fontWeight: 800,
+                            lineHeight: 1,
+                            cursor: 'pointer',
+                            padding: '2px 4px',
+                            opacity: 0.8,
+                        }}
+                    >
+                        ×
+                    </button>
+                </div>
+            )}
+
+            {/* Calm Pre-Game Waiting Card when Guest opens the Games Tab before Host launches a round */}
+            {!isHost && !hasVisibleGuestGame && (
+                <div
+                    style={{
+                        padding: '1.1rem 1rem',
+                        borderRadius: 16,
+                        background: 'rgba(128, 128, 128, 0.1)',
+                        border: `1px dashed ${borderColor}`,
+                        textAlign: 'center',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: '0.55rem',
+                    }}
+                >
+                    <div style={{ fontSize: '1.65rem' }}>🎟️ ⚡ 🎡</div>
+                    <div style={{ fontSize: '0.96rem', fontWeight: 800, color: primaryText }}>
+                        Waiting for the Host to Start a Game
+                    </div>
+                    <p
+                        style={{
+                            margin: 0,
+                            fontSize: '0.82rem',
+                            color: secondaryText,
+                            maxWidth: '34ch',
+                            lineHeight: 1.5,
+                        }}
+                    >
+                        As soon as the host launches <strong>Live Tambola</strong>,{' '}
+                        <strong>Kids vs. Parents Quiz</strong>, or the <strong>Lucky Wheel</strong>, your game ticket will appear right here automatically!
+                    </p>
                 </div>
             )}
 
@@ -2031,6 +2249,8 @@ const PartyGamesArena = ({
                                                 display: 'flex',
                                                 justifyContent: 'space-between',
                                                 alignItems: 'center',
+                                                flexWrap: 'wrap',
+                                                gap: 4,
                                                 marginBottom: '0.5rem',
                                                 fontSize: '0.75rem',
                                                 color: '#fde68a',
@@ -2038,8 +2258,29 @@ const PartyGamesArena = ({
                                             }}
                                         >
                                             <span>🎟️ {activeGame.myPlayer.displayName}&apos;s Ticket</span>
-                                            <span>Tap called numbers to mark</span>
+                                            <span>Listen &amp; tap called numbers</span>
                                         </div>
+
+                                        {ticketHint && (
+                                            <div
+                                                role="status"
+                                                aria-live="polite"
+                                                style={{
+                                                    marginBottom: '0.5rem',
+                                                    padding: '0.4rem 0.65rem',
+                                                    borderRadius: 10,
+                                                    background: 'rgba(245, 158, 11, 0.2)',
+                                                    border: '1px solid rgba(251, 191, 36, 0.5)',
+                                                    color: '#fef3c7',
+                                                    fontSize: '0.76rem',
+                                                    fontWeight: 700,
+                                                    textAlign: 'center',
+                                                }}
+                                            >
+                                                {ticketHint}
+                                            </div>
+                                        )}
+
                                         <div className="tambola-ticket-grid">
                                             {activeGame.myPlayer.ticket.map((row, rIdx) =>
                                                 row.map((val, cIdx) => {
@@ -2054,9 +2295,7 @@ const PartyGamesArena = ({
                                                     const isMarked = (
                                                         activeGame.myPlayer.marked || []
                                                     ).includes(val);
-                                                    const isCalled = (
-                                                        activeGame.state?.calledNumbers || []
-                                                    ).includes(val);
+                                                    const isRejected = rejectedCellNum === val;
                                                     return (
                                                         <button
                                                             key={`${rIdx}-${cIdx}`}
@@ -2064,8 +2303,8 @@ const PartyGamesArena = ({
                                                             onClick={() => handleGuestToggleMark(val)}
                                                             aria-pressed={isMarked}
                                                             className={`tambola-cell tambola-cell-num ${
-                                                                isCalled ? 'tambola-cell-called' : ''
-                                                            } ${isMarked ? 'tambola-cell-marked' : ''}`}
+                                                                isMarked ? 'tambola-cell-marked' : ''
+                                                            } ${isRejected ? 'tambola-cell-rejected' : ''}`}
                                                         >
                                                             {val}
                                                         </button>
@@ -2079,7 +2318,12 @@ const PartyGamesArena = ({
                                     <div>
                                         <div
                                             style={{
-                                                fontSize: '0.76rem',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                flexWrap: 'wrap',
+                                                gap: 6,
+                                                fontSize: '0.75rem',
                                                 fontWeight: 800,
                                                 color: secondaryText,
                                                 marginBottom: '0.4rem',
@@ -2087,35 +2331,63 @@ const PartyGamesArena = ({
                                                 letterSpacing: '0.05em',
                                             }}
                                         >
-                                            Completed a pattern? Tap to auto-verify &amp; claim!
+                                            <span>Mark called numbers green, then claim:</span>
+                                            {claimCooldownSec > 0 && (
+                                                <span style={{ color: '#f87171', fontWeight: 900 }}>
+                                                    ⏳ Bogey cooldown: {claimCooldownSec}s
+                                                </span>
+                                            )}
                                         </div>
                                         <div className="tambola-prizes-grid">
                                             {DEFAULT_PRIZES.filter((p) =>
                                                 (activeGame.state?.enabledPrizes || []).includes(p.key)
                                             ).map((p) => {
                                                 const won = activeGame.state?.prizes?.[p.key];
+                                                const prog = getTambolaPrizeProgress(
+                                                    activeGame.myPlayer.ticket,
+                                                    activeGame.myPlayer.marked,
+                                                    activeGame.state?.calledNumbers,
+                                                    p.key
+                                                );
+                                                const isReady = !won && prog.isReady;
+                                                const isCooldown = !won && claimCooldownSec > 0;
                                                 return (
                                                     <button
                                                         key={p.key}
                                                         type="button"
-                                                        disabled={Boolean(won) || busyAction}
+                                                        disabled={
+                                                            Boolean(won) ||
+                                                            busyAction ||
+                                                            isCooldown
+                                                        }
                                                         onClick={() => handleGuestClaimPrize(p.key)}
+                                                        className={
+                                                            isReady ? 'tambola-prize-btn-ready' : ''
+                                                        }
                                                         style={{
-                                                            minHeight: 44,
+                                                            minHeight: 46,
                                                             padding: '0.45rem 0.6rem',
                                                             borderRadius: 11,
-                                                            border: `1px solid ${
+                                                            border: `1.5px solid ${
                                                                 won
                                                                     ? 'rgba(16, 185, 129, 0.45)'
-                                                                    : borderColor
+                                                                    : isReady
+                                                                      ? '#10b981'
+                                                                      : borderColor
                                                             }`,
                                                             background: won
                                                                 ? 'rgba(16, 185, 129, 0.16)'
-                                                                : 'rgba(128,128,128,0.14)',
+                                                                : isReady
+                                                                  ? 'rgba(16, 185, 129, 0.2)'
+                                                                  : 'rgba(128,128,128,0.14)',
                                                             color: primaryText,
                                                             fontWeight: 800,
                                                             fontSize: '0.78rem',
-                                                            cursor: won ? 'default' : 'pointer',
+                                                            cursor:
+                                                                won || isCooldown
+                                                                    ? 'not-allowed'
+                                                                    : 'pointer',
+                                                            opacity: isCooldown ? 0.62 : 1,
                                                             textAlign: 'left',
                                                         }}
                                                     >
@@ -2123,10 +2395,22 @@ const PartyGamesArena = ({
                                                         <div
                                                             style={{
                                                                 fontSize: '0.7rem',
-                                                                color: won ? '#10b981' : accentColor,
+                                                                color: won
+                                                                    ? '#10b981'
+                                                                    : isCooldown
+                                                                      ? '#f87171'
+                                                                      : isReady
+                                                                        ? '#34d399'
+                                                                        : secondaryText,
                                                             }}
                                                         >
-                                                            {won ? `🏆 ${won.winnerName}` : 'Tap to Claim'}
+                                                            {won
+                                                                ? `🏆 ${won.winnerName}`
+                                                                : isCooldown
+                                                                  ? `⏳ Wait ${claimCooldownSec}s`
+                                                                  : isReady
+                                                                    ? '✨ Ready — Tap to Claim!'
+                                                                    : `${prog.markedCount}/${prog.requiredCount} marked`}
                                                         </div>
                                                         {won?.verifiedNumbers?.length > 0 && (
                                                             <div
