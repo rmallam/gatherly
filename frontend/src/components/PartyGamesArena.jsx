@@ -171,10 +171,29 @@ const PartyGamesArena = ({
     // Host launcher state
     const [launcherTab, setLauncherTab] = useState('tambola'); // 'tambola' | 'trivia' | 'wheel'
     const [selectedPrizes, setSelectedPrizes] = useState(DEFAULT_PRIZES.map((p) => p.key));
-    const [selectedPackId, setSelectedPackId] = useState('soccer_champions');
+    const [selectedPackId, setSelectedPackId] = useState('emoji_decoder_party');
+    const [triviaTeamMode, setTriviaTeamMode] = useState('kids_vs_parents'); // 'solo' | 'kids_vs_parents'
     const [triviaQuestions, setTriviaQuestions] = useState([]);
     const [aiTopic, setAiTopic] = useState('');
     const [aiDrafting, setAiDrafting] = useState(false);
+
+    // 30-second $0 Birthday Star Quick-Fill Quiz Personalizer state
+    const defaultStarName = (() => {
+        const rawTitle = String(event?.title || '').trim();
+        if (!rawTitle) return '';
+        const firstWord = rawTitle.split(/\s+/)[0].replace(/['’]s$/i, '').replace(/[^a-zA-Z]/g, '');
+        return firstWord.length >= 2 && !/^(party|birthday|event|celebration)$/i.test(firstWord)
+            ? firstWord
+            : '';
+    })();
+    const [starProfile, setStarProfile] = useState({
+        name: defaultStarName,
+        age: '10',
+        sport: 'Soccer',
+        food: 'Pizza',
+        hero: 'Lionel Messi',
+        superpower: 'Super Speed',
+    });
     const [wheelMode, setWheelMode] = useState('guests'); // 'guests' | 'dares'
     const [removeWinnerOnSpin, setRemoveWinnerOnSpin] = useState(true);
     const [customWheelText, setCustomWheelText] = useState('');
@@ -271,6 +290,7 @@ const PartyGamesArena = ({
                     wheelDares: data.wheelDares || [],
                 });
                 if (data.triviaPacks?.length > 0) {
+                    setSelectedPackId(data.triviaPacks[0].id);
                     setTriviaQuestions(data.triviaPacks[0].questions || []);
                 }
             } catch {
@@ -344,10 +364,18 @@ const PartyGamesArena = ({
                                 ) {
                                     needsPersonalHydration = true;
                                 }
+                    // preserve Host correctIndex + Guest myPlayer across SSE broadcasts
                                 return {
                                     ...incGame,
                                     state: mergedState,
-                                    ...(prev.myPlayer ? { myPlayer: prev.myPlayer } : {}),
+                                    ...(prev.myPlayer
+                                        ? {
+                                              myPlayer: {
+                                                  ...prev.myPlayer,
+                                                  ...(incGame.myPlayer || {}),
+                                              },
+                                          }
+                                        : {}),
                                 };
                             })
                         );
@@ -539,6 +567,24 @@ const PartyGamesArena = ({
                     );
                 }
             }
+            if (
+                action === 'next_question' &&
+                data.game?.status === 'finished' &&
+                data.game?.state?.teamMode === 'kids_vs_parents'
+            ) {
+                fireGameConfetti();
+                const st = data.game.state.teamStandings;
+                const winText =
+                    st?.leader === 'kids'
+                        ? 'Quiz complete! Team Kids win the Kids versus Parents Showdown!'
+                        : st?.leader === 'parents'
+                          ? 'Quiz complete! Team Parents win the Kids versus Parents Showdown!'
+                          : 'Quiz complete! It is an epic tie between Team Kids and Team Parents!';
+                setBannerMsg(`🏆 ${winText}`);
+                if (isHost && voiceEnabled) {
+                    speakAnnouncement(winText, true);
+                }
+            }
             if (action === 'shelve_game' && data.game) {
                 setBannerMsg(
                     `⏸️ Paused & saved ${data.game.title}! All tickets and scores are intact — switch to another game or tap Resume anytime.`
@@ -589,6 +635,56 @@ const PartyGamesArena = ({
     if (!isHost && !hasVisibleGuestGame && !urlWantsGames) {
         return null;
     }
+
+    const handleBuildBirthdayStarQuestions = () => {
+        const star = (starProfile.name || 'the Birthday Star').trim();
+        const ageNum = parseInt(starProfile.age || '10', 10) || 10;
+        const sport = (starProfile.sport || 'Soccer').trim();
+        const food = (starProfile.food || 'Pizza').trim();
+        const hero = (starProfile.hero || 'Lionel Messi').trim();
+        const power = (starProfile.superpower || 'Super Speed').trim();
+
+        const makeOptions = (correctVal, decoys, targetSlot) => {
+            const cleanDecoys = decoys
+                .filter((d) => d.toLowerCase() !== correctVal.toLowerCase())
+                .slice(0, 3);
+            while (cleanDecoys.length < 3) {
+                cleanDecoys.push(`Surprise Choice ${cleanDecoys.length + 1}`);
+            }
+            const opts = [...cleanDecoys];
+            const slot = targetSlot % 4;
+            opts.splice(slot, 0, correctVal);
+            return { options: opts, correctIndex: slot };
+        };
+
+        const q1 = makeOptions(food, ['Biryani', 'Tacos', 'Burgers & Fries', 'Pasta'], 1);
+        const q2 = makeOptions(sport, ['Cricket', 'Basketball', 'Swimming', 'Tennis'], 2);
+        const q3 = makeOptions(hero, ['Spider-Man', 'Iron Man', 'Cristiano Ronaldo', 'Mario'], 0);
+        const q4 = makeOptions(power, ['Invisibility', 'Flying', 'Time Travel', 'Teleportation'], 3);
+        const q5 = makeOptions(
+            `${ageNum} years old!`,
+            [`${Math.max(1, ageNum - 1)} years old`, `${ageNum + 1} years old`, `${ageNum + 2} years old`],
+            2
+        );
+        const q6 = makeOptions(
+            'Playing games & celebrating with everyone here!',
+            ['Doing extra homework', 'Waking up at 5 AM', 'Cleaning the garage'],
+            1
+        );
+
+        const built = [
+            { question: `🍕 What is ${star}'s absolute favorite food or party treat?`, ...q1 },
+            { question: `⚽ Which sport or hobby could ${star} enjoy all day long?`, ...q2 },
+            { question: `🌟 Who is ${star}'s favorite hero, player, or character?`, ...q3 },
+            { question: `⚡ If ${star} could pick ONE superpower right now, what would it be?`, ...q4 },
+            { question: `🎂 What big birthday milestone is ${star} celebrating?`, ...q5 },
+            { question: `🎉 What is ${star} most excited about today?`, ...q6 },
+        ];
+
+        setSelectedPackId('birthday_star_template');
+        setTriviaQuestions(built);
+        setBannerMsg(`🎂 Personalized 6 questions all about ${star}! Review below or launch right away ($0).`);
+    };
 
     const handleSelectTriviaPack = (packId) => {
         setSelectedPackId(packId);
@@ -670,6 +766,7 @@ const PartyGamesArena = ({
                 config = {
                     ...config,
                     packId: selectedPackId,
+                    teamMode: triviaTeamMode,
                     questions: triviaQuestions,
                 };
             } else if (gameType === 'wheel') {
@@ -856,8 +953,48 @@ const PartyGamesArena = ({
         }
     };
 
+    const handleGuestPickTeam = async (teamChoice) => {
+        if (!activeGame || !ensureGuestReady()) return;
+        setBusyAction(true);
+        setErrorMsg('');
+        try {
+            const res = await fetch(
+                `${API_URL}/public/events/${encodeURIComponent(event.id)}/games/${encodeURIComponent(activeGame.id)}/team`,
+                {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: getRequestHeaders(true),
+                    body: JSON.stringify({ guestId: guest.id, guestToken, team: teamChoice }),
+                }
+            );
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'Could not join team');
+            if (data.game) {
+                setGames((prev) => prev.map((g) => (g.id === data.game.id ? data.game : g)));
+            } else {
+                await fetchGamesSnapshot();
+            }
+            setBannerMsg(
+                teamChoice === 'kids'
+                    ? '🧒 You joined TEAM KIDS! Let’s beat the parents!'
+                    : '🧑 You joined TEAM PARENTS! Show the kids how it’s done!'
+            );
+        } catch (err) {
+            setErrorMsg(err.message);
+        } finally {
+            setBusyAction(false);
+        }
+    };
+
     const handleGuestTriviaAnswer = async (choiceIndex) => {
         if (!activeGame || !ensureGuestReady()) return;
+        if (
+            activeGame.state?.teamMode === 'kids_vs_parents' &&
+            !activeGame.myPlayer?.team
+        ) {
+            setErrorMsg('Tap 🧒 Team Kids or 🧑 Team Parents right above first so your points count for your team!');
+            return;
+        }
         setBusyAction(true);
         setErrorMsg('');
         try {
@@ -867,7 +1004,12 @@ const PartyGamesArena = ({
                     method: 'POST',
                     credentials: 'include',
                     headers: getRequestHeaders(true),
-                    body: JSON.stringify({ guestId: guest.id, guestToken, choiceIndex }),
+                    body: JSON.stringify({
+                        guestId: guest.id,
+                        guestToken,
+                        choiceIndex,
+                        team: activeGame.myPlayer?.team || undefined,
+                    }),
                 }
             );
             const data = await res.json();
@@ -2034,14 +2176,111 @@ const PartyGamesArena = ({
                         const totalQ = activeGame.state?.totalQuestions || 0;
                         const qObj = (activeGame.state?.questions || [])[qIdx];
                         const qStatus = activeGame.state?.questionStatus || 'open';
+                        const isKidsVsParents = activeGame.state?.teamMode === 'kids_vs_parents';
+                        const standings = activeGame.state?.teamStandings || null;
+                        const myTeam = activeGame.myPlayer?.team || null;
                         const myAnswerObj =
                             activeGame.myPlayer?.marked &&
                             typeof activeGame.myPlayer.marked === 'object'
                                 ? activeGame.myPlayer.marked[String(qIdx)]
                                 : null;
 
+                        const kidsAvg = standings?.kids?.avgScore || 0;
+                        const parentsAvg = standings?.parents?.avgScore || 0;
+                        const totalAvgSum = kidsAvg + parentsAvg;
+                        const kidsBarPct =
+                            totalAvgSum > 0 ? Math.max(12, Math.min(88, Math.round((kidsAvg / totalAvgSum) * 100))) : 50;
+
                         return (
                             <>
+                                {/* LIVE KIDS VS. PARENTS TUG-OF-WAR SCOREBOARD */}
+                                {isKidsVsParents && (
+                                    <div
+                                        style={{
+                                            padding: '0.75rem 0.85rem',
+                                            borderRadius: 14,
+                                            background:
+                                                'linear-gradient(135deg, rgba(236, 72, 153, 0.16), rgba(99, 102, 241, 0.16))',
+                                            border: '1.5px solid rgba(244, 114, 182, 0.4)',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.5rem',
+                                        }}
+                                    >
+                                        <div
+                                            style={{
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                gap: 8,
+                                                flexWrap: 'wrap',
+                                            }}
+                                        >
+                                            <div>
+                                                <div style={{ fontSize: '0.78rem', fontWeight: 900, color: '#f472b6' }}>
+                                                    🧒 TEAM KIDS ({standings?.kids?.playerCount || 0})
+                                                </div>
+                                                <div style={{ fontSize: '1.05rem', fontWeight: 900, color: primaryText }}>
+                                                    {kidsAvg} <span style={{ fontSize: '0.7rem', opacity: 0.8 }}>avg pts</span>
+                                                </div>
+                                            </div>
+
+                                            <div
+                                                style={{
+                                                    padding: '3px 10px',
+                                                    borderRadius: 999,
+                                                    background: 'rgba(15, 23, 42, 0.72)',
+                                                    fontSize: '0.72rem',
+                                                    fontWeight: 900,
+                                                    color: '#fde047',
+                                                    textAlign: 'center',
+                                                }}
+                                            >
+                                                {standings?.leader === 'kids'
+                                                    ? `🔥 Kids Lead +${standings.leadMargin}!`
+                                                    : standings?.leader === 'parents'
+                                                      ? `🔥 Parents Lead +${standings.leadMargin}!`
+                                                      : '⚡ Neck & Neck!'}
+                                            </div>
+
+                                            <div style={{ textAlign: 'right' }}>
+                                                <div style={{ fontSize: '0.78rem', fontWeight: 900, color: '#818cf8' }}>
+                                                    🧑 TEAM PARENTS ({standings?.parents?.playerCount || 0})
+                                                </div>
+                                                <div style={{ fontSize: '1.05rem', fontWeight: 900, color: primaryText }}>
+                                                    {parentsAvg} <span style={{ fontSize: '0.7rem', opacity: 0.8 }}>avg pts</span>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        {/* Tug-of-war split bar */}
+                                        <div
+                                            style={{
+                                                display: 'flex',
+                                                height: 9,
+                                                borderRadius: 999,
+                                                overflow: 'hidden',
+                                                background: 'rgba(15, 23, 42, 0.6)',
+                                            }}
+                                        >
+                                            <div
+                                                style={{
+                                                    width: `${kidsBarPct}%`,
+                                                    background: 'linear-gradient(90deg, #ec4899, #f59e0b)',
+                                                    transition: 'width 0.4s ease',
+                                                }}
+                                            />
+                                            <div
+                                                style={{
+                                                    width: `${100 - kidsBarPct}%`,
+                                                    background: 'linear-gradient(90deg, #6366f1, #38bdf8)',
+                                                    transition: 'width 0.4s ease',
+                                                }}
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+
                                 <div
                                     style={{
                                         display: 'flex',
@@ -2112,6 +2351,100 @@ const PartyGamesArena = ({
                                             {busyAction ? 'Joining…' : 'Join Quiz'}
                                         </button>
                                     </form>
+                                )}
+
+                                {/* Zero-Pressure 1-Tap Kids vs Parents Team Selector for Guests */}
+                                {!isHost && isKidsVsParents && guest?.id && guestToken && (
+                                    !myTeam ? (
+                                        <div
+                                            style={{
+                                                padding: '0.75rem',
+                                                borderRadius: 13,
+                                                background: 'rgba(128,128,128,0.12)',
+                                                border: `1.5px dashed ${accentColor}`,
+                                                display: 'flex',
+                                                flexDirection: 'column',
+                                                gap: '0.5rem',
+                                            }}
+                                        >
+                                            <div style={{ fontSize: '0.82rem', fontWeight: 800, color: primaryText, textAlign: 'center' }}>
+                                                ⚡ Pick Your Team Side (1 Phone per Family or Kid is Great!):
+                                            </div>
+                                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                                                <button
+                                                    type="button"
+                                                    disabled={busyAction}
+                                                    onClick={() => handleGuestPickTeam('kids')}
+                                                    style={{
+                                                        minHeight: 46,
+                                                        borderRadius: 11,
+                                                        border: 'none',
+                                                        background: 'linear-gradient(135deg, #ec4899, #f59e0b)',
+                                                        color: '#ffffff',
+                                                        fontWeight: 900,
+                                                        fontSize: '0.86rem',
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    🧒 Team Kids
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={busyAction}
+                                                    onClick={() => handleGuestPickTeam('parents')}
+                                                    style={{
+                                                        minHeight: 46,
+                                                        borderRadius: 11,
+                                                        border: 'none',
+                                                        background: 'linear-gradient(135deg, #6366f1, #0ea5e9)',
+                                                        color: '#ffffff',
+                                                        fontWeight: 900,
+                                                        fontSize: '0.86rem',
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    🧑 Team Parents
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <div
+                                            style={{
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                padding: '0.4rem 0.7rem',
+                                                borderRadius: 10,
+                                                background: 'rgba(128,128,128,0.12)',
+                                                fontSize: '0.78rem',
+                                                fontWeight: 800,
+                                            }}
+                                        >
+                                            <span>
+                                                Playing for{' '}
+                                                <strong style={{ color: myTeam === 'kids' ? '#f472b6' : '#818cf8' }}>
+                                                    {myTeam === 'kids' ? '🧒 TEAM KIDS' : '🧑 TEAM PARENTS'}
+                                                </strong>
+                                            </span>
+                                            <button
+                                                type="button"
+                                                disabled={busyAction}
+                                                onClick={() =>
+                                                    handleGuestPickTeam(myTeam === 'kids' ? 'parents' : 'kids')
+                                                }
+                                                style={{
+                                                    background: 'transparent',
+                                                    border: 'none',
+                                                    color: secondaryText,
+                                                    textDecoration: 'underline',
+                                                    fontSize: '0.73rem',
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                Switch to {myTeam === 'kids' ? 'Parents' : 'Kids'}
+                                            </button>
+                                        </div>
+                                    )
                                 )}
 
                                 {qObj && (
@@ -2290,6 +2623,7 @@ const PartyGamesArena = ({
                                             >
                                                 <span>
                                                     {idx === 0 ? '🥇 ' : idx === 1 ? '🥈 ' : idx === 2 ? '🥉 ' : `${idx + 1}. `}
+                                                    {p.team === 'kids' ? '🧒 ' : p.team === 'parents' ? '🧑 ' : ''}
                                                     {p.displayName}
                                                 </span>
                                                 <span>{p.score} pts</span>
@@ -2441,6 +2775,23 @@ const PartyGamesArena = ({
                     <div style={{ fontWeight: 800, color: primaryText, marginBottom: '0.35rem' }}>
                         🏁 {activeGame.title} — Round Complete!
                     </div>
+                    {activeGame.state?.teamMode === 'kids_vs_parents' &&
+                        activeGame.state?.teamStandings && (
+                            <div
+                                style={{
+                                    fontSize: '0.92rem',
+                                    fontWeight: 900,
+                                    color: '#fde047',
+                                    marginBottom: '0.35rem',
+                                }}
+                            >
+                                {activeGame.state.teamStandings.leader === 'kids'
+                                    ? `🏆 TEAM KIDS WIN! (${activeGame.state.teamStandings.kids.avgScore} vs ${activeGame.state.teamStandings.parents.avgScore} avg pts)`
+                                    : activeGame.state.teamStandings.leader === 'parents'
+                                      ? `🏆 TEAM PARENTS WIN! (${activeGame.state.teamStandings.parents.avgScore} vs ${activeGame.state.teamStandings.kids.avgScore} avg pts)`
+                                      : `🤝 EPIC TIE! (${activeGame.state.teamStandings.kids.avgScore} avg pts each)`}
+                            </div>
+                        )}
                     {activeGame.leaderboard?.length > 0 && (
                         <div style={{ fontSize: '0.84rem', color: secondaryText }}>
                             Top Winners:{' '}
@@ -2658,6 +3009,219 @@ const PartyGamesArena = ({
                                     <option value="custom">✏️ Custom / AI-Drafted Quiz</option>
                                 </select>
                             </div>
+
+                            {/* Kids vs. Parents Battle Mode vs Solo Leaderboard Toggle */}
+                            <div>
+                                <div
+                                    style={{
+                                        fontSize: '0.76rem',
+                                        fontWeight: 700,
+                                        color: '#cbd5e1',
+                                        marginBottom: 5,
+                                    }}
+                                >
+                                    Play Style (Zero awkward pairing — 1 phone per family friendly!)
+                                </div>
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTriviaTeamMode('kids_vs_parents')}
+                                        style={{
+                                            minHeight: 42,
+                                            padding: '0.4rem 0.6rem',
+                                            borderRadius: 10,
+                                            border:
+                                                triviaTeamMode === 'kids_vs_parents'
+                                                    ? '1.5px solid #f472b6'
+                                                    : '1px solid rgba(255,255,255,0.14)',
+                                            background:
+                                                triviaTeamMode === 'kids_vs_parents'
+                                                    ? 'linear-gradient(135deg, rgba(236,72,153,0.24), rgba(99,102,241,0.24))'
+                                                    : 'rgba(255,255,255,0.04)',
+                                            color: '#f8fafc',
+                                            fontWeight: 800,
+                                            fontSize: '0.78rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        ⚡ Kids vs. Parents
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setTriviaTeamMode('solo')}
+                                        style={{
+                                            minHeight: 42,
+                                            padding: '0.4rem 0.6rem',
+                                            borderRadius: 10,
+                                            border:
+                                                triviaTeamMode === 'solo'
+                                                    ? '1.5px solid #818cf8'
+                                                    : '1px solid rgba(255,255,255,0.14)',
+                                            background:
+                                                triviaTeamMode === 'solo'
+                                                    ? 'rgba(99, 102, 241, 0.22)'
+                                                    : 'rgba(255,255,255,0.04)',
+                                            color: '#f8fafc',
+                                            fontWeight: 800,
+                                            fontSize: '0.78rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        🏆 Everyone Solo
+                                    </button>
+                                </div>
+                            </div>
+
+                            {/* 🎂 30-Second Birthday Star Quick-Fill Builder ($0, Zero AI Credits Needed!) */}
+                            {selectedPackId === 'birthday_star_template' && (
+                                <div
+                                    style={{
+                                        padding: '0.75rem',
+                                        borderRadius: 12,
+                                        background: 'rgba(245, 158, 11, 0.1)',
+                                        border: '1px solid rgba(245, 158, 11, 0.35)',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.5rem',
+                                    }}
+                                >
+                                    <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#fde68a' }}>
+                                        🎂 30-Second Birthday Star Personalizer ($0)
+                                    </div>
+                                    <div
+                                        style={{
+                                            display: 'grid',
+                                            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                                            gap: '0.45rem',
+                                        }}
+                                    >
+                                        <input
+                                            type="text"
+                                            aria-label="Birthday Star Name"
+                                            placeholder="Star's Name (e.g. Avy)"
+                                            value={starProfile.name}
+                                            onChange={(e) =>
+                                                setStarProfile({ ...starProfile, name: e.target.value })
+                                            }
+                                            style={{
+                                                minHeight: 36,
+                                                padding: '4px 8px',
+                                                borderRadius: 8,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: '#0f172a',
+                                                color: '#f8fafc',
+                                                fontSize: '0.78rem',
+                                            }}
+                                        />
+                                        <input
+                                            type="text"
+                                            aria-label="Turning Age"
+                                            placeholder="Turning Age (e.g. 10)"
+                                            value={starProfile.age}
+                                            onChange={(e) =>
+                                                setStarProfile({ ...starProfile, age: e.target.value })
+                                            }
+                                            style={{
+                                                minHeight: 36,
+                                                padding: '4px 8px',
+                                                borderRadius: 8,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: '#0f172a',
+                                                color: '#f8fafc',
+                                                fontSize: '0.78rem',
+                                            }}
+                                        />
+                                        <input
+                                            type="text"
+                                            aria-label="Favorite Sport or Hobby"
+                                            placeholder="Fav Sport/Hobby (Soccer)"
+                                            value={starProfile.sport}
+                                            onChange={(e) =>
+                                                setStarProfile({ ...starProfile, sport: e.target.value })
+                                            }
+                                            style={{
+                                                minHeight: 36,
+                                                padding: '4px 8px',
+                                                borderRadius: 8,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: '#0f172a',
+                                                color: '#f8fafc',
+                                                fontSize: '0.78rem',
+                                            }}
+                                        />
+                                        <input
+                                            type="text"
+                                            aria-label="Favorite Food"
+                                            placeholder="Fav Food (Pizza)"
+                                            value={starProfile.food}
+                                            onChange={(e) =>
+                                                setStarProfile({ ...starProfile, food: e.target.value })
+                                            }
+                                            style={{
+                                                minHeight: 36,
+                                                padding: '4px 8px',
+                                                borderRadius: 8,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: '#0f172a',
+                                                color: '#f8fafc',
+                                                fontSize: '0.78rem',
+                                            }}
+                                        />
+                                        <input
+                                            type="text"
+                                            aria-label="Favorite Hero or Player"
+                                            placeholder="Fav Hero/Player (Messi)"
+                                            value={starProfile.hero}
+                                            onChange={(e) =>
+                                                setStarProfile({ ...starProfile, hero: e.target.value })
+                                            }
+                                            style={{
+                                                minHeight: 36,
+                                                padding: '4px 8px',
+                                                borderRadius: 8,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: '#0f172a',
+                                                color: '#f8fafc',
+                                                fontSize: '0.78rem',
+                                            }}
+                                        />
+                                        <input
+                                            type="text"
+                                            aria-label="Dream Superpower"
+                                            placeholder="Superpower (Super Speed)"
+                                            value={starProfile.superpower}
+                                            onChange={(e) =>
+                                                setStarProfile({ ...starProfile, superpower: e.target.value })
+                                            }
+                                            style={{
+                                                minHeight: 36,
+                                                padding: '4px 8px',
+                                                borderRadius: 8,
+                                                border: '1px solid rgba(255,255,255,0.16)',
+                                                background: '#0f172a',
+                                                color: '#f8fafc',
+                                                fontSize: '0.78rem',
+                                            }}
+                                        />
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleBuildBirthdayStarQuestions}
+                                        style={{
+                                            minHeight: 38,
+                                            borderRadius: 9,
+                                            border: 'none',
+                                            background: 'linear-gradient(135deg, #f59e0b, #d97706)',
+                                            color: '#1c0903',
+                                            fontWeight: 900,
+                                            fontSize: '0.8rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        ✨ Personalize 6 Birthday Questions
+                                    </button>
+                                </div>
+                            )}
 
                             {/* Optional 1-Tap AI Custom Topic Drafter */}
                             <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>

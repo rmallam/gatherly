@@ -96,6 +96,98 @@ export const TAMBOLA_PRIZE_DEFS = [
 ];
 
 export const BUILTIN_TRIVIA_PACKS = {
+    emoji_decoder_party: {
+        id: 'emoji_decoder_party',
+        name: '🎬 Emoji Movie, Cartoon & Soccer Decoder',
+        questions: [
+            {
+                question: '🦁 👑 🌅 🐗 — Decode this famous animated movie!',
+                options: ['Madagascar', 'The Lion King', 'The Jungle Book', 'Zootopia'],
+                correctIndex: 1,
+            },
+            {
+                question: '🕷️ 🧑 🕸️ 🏙️ — Which superhero do these emojis represent?',
+                options: ['Batman', 'Iron Man', 'Spider-Man', 'Ant-Man'],
+                correctIndex: 2,
+            },
+            {
+                question: '⚽ 🐐 🇦🇷 🏆 — Decode this world-famous soccer legend!',
+                options: ['Cristiano Ronaldo', 'Kylian Mbappé', 'Lionel Messi', 'Neymar Jr.'],
+                correctIndex: 2,
+            },
+            {
+                question: '⚡ 👓 🪄 🏰 — Guess the magical movie & book series!',
+                options: ['Lord of the Rings', 'Harry Potter', 'Percy Jackson', 'Chronicles of Narnia'],
+                correctIndex: 1,
+            },
+            {
+                question: '❄️ 👸 ⛄ 🦌 — Decode this hit animated musical!',
+                options: ['Moana', 'Tangled', 'Frozen', 'Brave'],
+                correctIndex: 2,
+            },
+            {
+                question: '⛏️ 🟩 💥 🧱 — Guess the iconic video game!',
+                options: ['Roblox', 'Fortnite', 'Minecraft', 'Super Mario'],
+                correctIndex: 2,
+            },
+            {
+                question: '🚂 🏃‍♀️ 🤚 💑 — Decode this legendary Bollywood blockbuster!',
+                options: ['3 Idiots', 'DDLJ (Dilwale Dulhania Le Jayenge)', 'Chennai Express', 'Jab We Met'],
+                correctIndex: 1,
+            },
+            {
+                question: '🐠 🔍 🌊 🐢 — Decode this Pixar underwater adventure!',
+                options: ['Luca', 'The Little Mermaid', 'Shark Tale', 'Finding Nemo'],
+                correctIndex: 3,
+            },
+            {
+                question: '🐼 🥋 🥟 🐉 — Guess the animated martial-arts movie!',
+                options: ['Kung Fu Panda', 'Mulan', 'Big Hero 6', 'Ninja Turtles'],
+                correctIndex: 0,
+            },
+            {
+                question: '🏎️ ⚡ 🏆 🛣️ — "Ka-Chow!" Decode the Pixar movie!',
+                options: ['Turbo', 'Cars', 'Toy Story', 'Planes'],
+                correctIndex: 1,
+            },
+        ],
+    },
+    birthday_star_template: {
+        id: 'birthday_star_template',
+        name: '🎂 How Well Do You Know the Birthday Star?',
+        questions: [
+            {
+                question: 'What is the Birthday Star’s absolute favorite food or party treat?',
+                options: ['Pizza', 'Biryani', 'Burgers & Fries', 'Pasta'],
+                correctIndex: 0,
+            },
+            {
+                question: 'Which sport or activity could the Birthday Star play all day long?',
+                options: ['Cricket', 'Basketball', 'Soccer', 'Swimming'],
+                correctIndex: 2,
+            },
+            {
+                question: 'If the Birthday Star could pick ONE superpower today, what would it be?',
+                options: ['Invisibility', 'Super Speed', 'Flying', 'Time Travel'],
+                correctIndex: 1,
+            },
+            {
+                question: 'Who is the Birthday Star’s favorite hero, player, or game character?',
+                options: ['Spider-Man', 'Iron Man', 'Lionel Messi', 'Mario'],
+                correctIndex: 2,
+            },
+            {
+                question: 'What is the Birthday Star’s favorite ice cream or cake flavor?',
+                options: ['Chocolate', 'Vanilla', 'Strawberry', 'Cookies & Cream'],
+                correctIndex: 0,
+            },
+            {
+                question: 'How old is our Birthday Superstar turning at this celebration?',
+                options: ['8 years old', '9 years old', '10 years old!', '11 years old'],
+                correctIndex: 2,
+            },
+        ],
+    },
     soccer_champions: {
         id: 'soccer_champions',
         name: '⚽ Soccer & World Cup Mania',
@@ -522,6 +614,67 @@ function isGameNaturallyComplete(gameRow) {
     return false;
 }
 
+function extractPlayerTeam(playerRow) {
+    const raw =
+        playerRow?.marked && typeof playerRow.marked === 'object' && !Array.isArray(playerRow.marked)
+            ? playerRow.marked._team
+            : null;
+    return raw === 'kids' || raw === 'parents' ? raw : null;
+}
+
+function computeKidsVsParentsStandings(players = []) {
+    const buckets = {
+        kids: { playerCount: 0, totalScore: 0, avgScore: 0, topScorer: null, topScore: 0 },
+        parents: { playerCount: 0, totalScore: 0, avgScore: 0, topScorer: null, topScore: 0 },
+    };
+
+    for (const p of players) {
+        const team = extractPlayerTeam(p);
+        if (!team) continue;
+        const b = buckets[team];
+        const sc = Number(p.score) || 0;
+        b.playerCount += 1;
+        b.totalScore += sc;
+        if (sc > b.topScore) {
+            b.topScore = sc;
+            b.topScorer = p.display_name || null;
+        }
+    }
+
+    for (const key of ['kids', 'parents']) {
+        const b = buckets[key];
+        b.avgScore = b.playerCount > 0 ? Math.round(b.totalScore / b.playerCount) : 0;
+    }
+
+    const kidsAvg = buckets.kids.avgScore;
+    const parentsAvg = buckets.parents.avgScore;
+    const leader =
+        kidsAvg === 0 && parentsAvg === 0
+            ? 'tied'
+            : kidsAvg > parentsAvg
+              ? 'kids'
+              : parentsAvg > kidsAvg
+                ? 'parents'
+                : 'tied';
+
+    return {
+        kids: {
+            playerCount: buckets.kids.playerCount,
+            totalScore: buckets.kids.totalScore,
+            avgScore: kidsAvg,
+            topScorer: buckets.kids.topScorer,
+        },
+        parents: {
+            playerCount: buckets.parents.playerCount,
+            totalScore: buckets.parents.totalScore,
+            avgScore: parentsAvg,
+            topScorer: buckets.parents.topScorer,
+        },
+        leader,
+        leadMargin: Math.abs(kidsAvg - parentsAvg),
+    };
+}
+
 function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verifiedGuestId = null } = {}) {
     const state = gameRow.state || {};
     let safeState = { ...state };
@@ -564,8 +717,13 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
             };
         });
 
+        const teamMode = state.teamMode === 'kids_vs_parents' ? 'kids_vs_parents' : 'solo';
         safeState = {
             packId: state.packId || 'custom',
+            teamMode,
+            ...(teamMode === 'kids_vs_parents'
+                ? { teamStandings: computeKidsVsParentsStandings(players) }
+                : {}),
             currentQuestionIndex: currentIndex,
             questionStatus,
             questionOpenedAt: state.questionOpenedAt || null,
@@ -601,6 +759,7 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
             playerKey: publicAttendeeKey(gameRow.event_id, p.guest_id),
             displayName: p.display_name,
             score: p.score || 0,
+            team: extractPlayerTeam(p),
         }));
 
     let myPlayer = null;
@@ -612,6 +771,7 @@ function sanitizeGameForViewer(gameRow, players = [], { isHost = false, verified
                 ticket: matched.ticket || null,
                 marked: matched.marked || (gameRow.game_type === 'trivia' ? {} : []),
                 score: matched.score || 0,
+                team: extractPlayerTeam(matched),
             };
         }
     }
@@ -950,7 +1110,12 @@ router.post('/events/:eventId/games', authMiddleware, async (req, res) => {
             };
         } else if (gameType === 'trivia') {
             const pack = BUILTIN_TRIVIA_PACKS[config.packId];
-            defaultTitle = pack ? pack.name : '🧠 Live Party Trivia';
+            const teamMode = config.teamMode === 'kids_vs_parents' ? 'kids_vs_parents' : 'solo';
+            const basePackTitle = pack ? pack.name : '🧠 Live Party Trivia';
+            defaultTitle =
+                teamMode === 'kids_vs_parents'
+                    ? `⚡ Kids vs. Parents: ${basePackTitle}`
+                    : basePackTitle;
             const incomingQuestions = Array.isArray(config.questions) && config.questions.length > 0
                 ? config.questions
                 : pack
@@ -975,6 +1140,7 @@ router.post('/events/:eventId/games', authMiddleware, async (req, res) => {
 
             initialState = {
                 packId: pack ? pack.id : 'custom',
+                teamMode,
                 questions: cleanQuestions,
                 currentQuestionIndex: initialStatus === 'lobby' ? -1 : 0,
                 questionStatus: initialStatus === 'lobby' ? 'waiting' : 'open',
@@ -1616,6 +1782,87 @@ router.post(
     }
 );
 
+// Guest picks or switches their side ('kids' vs 'parents') in Kids vs. Parents Team Battle Trivia
+router.post(
+    '/public/events/:eventId/games/:gameId/team',
+    gameActionLimiter,
+    async (req, res) => {
+        try {
+            await ensureGamesTables();
+            const { eventId, gameId } = req.params;
+            const guest = await verifyPlayingGuest(req, res, eventId);
+            if (!guest) return;
+
+            const team = req.body?.team;
+            if (team !== 'kids' && team !== 'parents') {
+                return res.status(400).json({ error: 'Choose either Team Kids or Team Parents.' });
+            }
+
+            const gameRes = await query(
+                'SELECT * FROM event_party_games WHERE id = $1 AND event_id = $2',
+                [gameId, eventId]
+            );
+            if (gameRes.rows.length === 0) {
+                return res.status(404).json({ error: 'Game not found' });
+            }
+            const game = gameRes.rows[0];
+            if (game.game_type !== 'trivia' || game.status === 'finished') {
+                return res.status(400).json({ error: 'Team selection is not open for this game.' });
+            }
+
+            let playerRes = await query(
+                'SELECT * FROM event_party_game_players WHERE game_id = $1 AND guest_id = $2',
+                [gameId, guest.id]
+            );
+            if (playerRes.rows.length === 0) {
+                await query(
+                    `INSERT INTO event_party_game_players (
+                        id, game_id, event_id, guest_id, display_name, marked, score
+                     ) VALUES ($1, $2, $3, $4, $5, $6, 0)
+                     ON CONFLICT (game_id, guest_id) DO NOTHING`,
+                    [
+                        uuidv4(),
+                        gameId,
+                        eventId,
+                        guest.id,
+                        formatPrivacySafeDisplayName(guest.name),
+                        JSON.stringify({ _team: team }),
+                    ]
+                );
+            } else {
+                const player = playerRes.rows[0];
+                const answersMap =
+                    player.marked && typeof player.marked === 'object' && !Array.isArray(player.marked)
+                        ? { ...player.marked }
+                        : {};
+                answersMap._team = team;
+                await query('UPDATE event_party_game_players SET marked = $1 WHERE id = $2', [
+                    JSON.stringify(answersMap),
+                    player.id,
+                ]);
+            }
+
+            await broadcastGamesSnapshot(eventId);
+            const allPlayersRes = await query(
+                'SELECT * FROM event_party_game_players WHERE game_id = $1',
+                [gameId]
+            );
+
+            res.json({
+                success: true,
+                team,
+                game: sanitizeGameForViewer(game, allPlayersRes.rows, {
+                    isHost: false,
+                    verifiedGuestId: guest.id,
+                }),
+            });
+        } catch (err) {
+            console.error('[GAMES-TEAM] Error:', err);
+            res.status(500).json({ error: 'Failed to join team' });
+        }
+    }
+);
+
 // Guest submits a Trivia answer (locked to 1 submission per question, server-scored with speed bonus)
 router.post(
     '/public/events/:eventId/games/:gameId/answer',
@@ -1678,6 +1925,10 @@ router.post(
                 player.marked && typeof player.marked === 'object' && !Array.isArray(player.marked)
                     ? { ...player.marked }
                     : {};
+
+            if (req.body?.team === 'kids' || req.body?.team === 'parents') {
+                answersMap._team = req.body.team;
+            }
 
             if (answersMap[String(qIdx)] !== undefined) {
                 return res.status(409).json({ error: 'You already locked in your answer!' });

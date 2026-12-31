@@ -303,4 +303,102 @@ describe('PartyGamesArena (Host Console & Zero-Login Guest Live Arena)', () => {
             })
         );
     });
+
+    it('renders Kids vs. Parents Tug-of-War scoreboard and 1-tap Team Kids / Team Parents picker for guests', async () => {
+        const teamPicks = [];
+        global.fetch = vi.fn(async (url, opts) => {
+            if (String(url).includes('/team') && opts?.method === 'POST') {
+                const body = JSON.parse(opts.body);
+                teamPicks.push(body.team);
+                return {
+                    ok: true,
+                    json: async () => ({
+                        success: true,
+                        team: body.team,
+                        game: {
+                            id: 'kvp-1',
+                            gameType: 'trivia',
+                            title: '⚡ Kids vs. Parents: Emoji Decoder',
+                            status: 'live',
+                            playerCount: 5,
+                            state: {
+                                teamMode: 'kids_vs_parents',
+                                teamStandings: {
+                                    kids: { playerCount: 3, avgScore: 1400 },
+                                    parents: { playerCount: 2, avgScore: 950 },
+                                    leader: 'kids',
+                                    leadMargin: 450,
+                                },
+                                currentQuestionIndex: 0,
+                                totalQuestions: 10,
+                                questionStatus: 'open',
+                                questions: [
+                                    {
+                                        question: '🦁 👑 🌅 🐗 — Decode this famous animated movie!',
+                                        options: ['Madagascar', 'The Lion King', 'Zootopia', 'Cars'],
+                                    },
+                                ],
+                            },
+                            myPlayer: {
+                                displayName: 'Aryan K.',
+                                marked: { _team: 'kids' },
+                                score: 0,
+                                team: 'kids',
+                            },
+                        },
+                    }),
+                };
+            }
+            return {
+                ok: true,
+                json: async () => ({
+                    activeGameId: 'kvp-1',
+                    games: [
+                        {
+                            id: 'kvp-1',
+                            gameType: 'trivia',
+                            title: '⚡ Kids vs. Parents: Emoji Decoder',
+                            status: 'live',
+                            playerCount: 4,
+                            state: {
+                                teamMode: 'kids_vs_parents',
+                                teamStandings: {
+                                    kids: { playerCount: 2, avgScore: 1400 },
+                                    parents: { playerCount: 2, avgScore: 950 },
+                                    leader: 'kids',
+                                    leadMargin: 450,
+                                },
+                                currentQuestionIndex: 0,
+                                totalQuestions: 10,
+                                questionStatus: 'open',
+                                questions: [
+                                    {
+                                        question: '🦁 👑 🌅 🐗 — Decode this famous animated movie!',
+                                        options: ['Madagascar', 'The Lion King', 'Zootopia', 'Cars'],
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                }),
+            };
+        });
+
+        render(
+            <PartyGamesArena
+                event={sampleEvent}
+                mode="guest"
+                guest={{ id: 'g-kid', name: 'Aryan Kid', rsvp_status: 'going' }}
+                guestToken={'c'.repeat(64)}
+            />
+        );
+
+        expect(await screen.findByText(/Kids Lead \+450!/i)).toBeInTheDocument();
+        expect(screen.getByText(/Decode this famous animated movie/i)).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole('button', { name: /Team Kids/i }));
+
+        await waitFor(() => expect(teamPicks).toEqual(['kids']));
+        expect(await screen.findByText(/Playing for/i)).toBeInTheDocument();
+    });
 });

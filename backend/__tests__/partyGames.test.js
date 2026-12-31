@@ -493,4 +493,104 @@ describe('Live Interactive Party Games (Tambola, Anti-Cheat Trivia & Guest Lucky
         expect(resumedGuestGame.myPlayer.marked).toContain(firstNumOnTicket);
         expect(autoPausedQuiz.status).toBe('paused');
     });
+
+    it('runs fair Kids vs. Parents Team Battle Trivia using Emoji Decoder & Birthday Star packs with team-average scoring', async () => {
+        const catRes = await request(app).get('/api/games/catalog');
+        expect(catRes.status).toBe(200);
+        const packIds = catRes.body.triviaPacks.map((p) => p.id);
+        expect(packIds).toContain('emoji_decoder_party');
+        expect(packIds).toContain('birthday_star_template');
+
+        const launchBattle = await request(app)
+            .post(`/api/events/${eventId}/games`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({
+                gameType: 'trivia',
+                config: {
+                    packId: 'emoji_decoder_party',
+                    teamMode: 'kids_vs_parents',
+                    replacePausedOfSameType: true,
+                },
+            });
+        expect(launchBattle.status).toBe(201);
+        const battleId = launchBattle.body.game.id;
+        const q0Correct = launchBattle.body.game.state.questions[0].correctIndex;
+        const q0Wrong = (q0Correct + 1) % 4;
+
+        // 1 Kid answers right, 2 Parents (1 right, 1 wrong) -> Team Kids higher average even with fewer phones!
+        const kidRsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Aryan Kid', response: 'going' });
+        const parent1Rsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Nikhil Dad', response: 'going' });
+        const parent2Rsvp = await request(app)
+            .post(`/api/public/events/${eventId}/rsvp`)
+            .send({ name: 'Sneha Mom', response: 'going' });
+
+        const kidTeamRes = await request(app)
+            .post(`/api/public/events/${eventId}/games/${battleId}/team`)
+            .send({
+                guestId: kidRsvp.body.guest.id,
+                guestToken: kidRsvp.body.guestToken,
+                team: 'kids',
+            });
+        expect(kidTeamRes.status).toBe(200);
+        expect(kidTeamRes.body.game.myPlayer.team).toBe('kids');
+
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${battleId}/team`)
+            .send({
+                guestId: parent1Rsvp.body.guest.id,
+                guestToken: parent1Rsvp.body.guestToken,
+                team: 'parents',
+            });
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${battleId}/team`)
+            .send({
+                guestId: parent2Rsvp.body.guest.id,
+                guestToken: parent2Rsvp.body.guestToken,
+                team: 'parents',
+            });
+
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${battleId}/answer`)
+            .send({
+                guestId: kidRsvp.body.guest.id,
+                guestToken: kidRsvp.body.guestToken,
+                choiceIndex: q0Correct,
+            });
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${battleId}/answer`)
+            .send({
+                guestId: parent1Rsvp.body.guest.id,
+                guestToken: parent1Rsvp.body.guestToken,
+                choiceIndex: q0Correct,
+            });
+        await request(app)
+            .post(`/api/public/events/${eventId}/games/${battleId}/answer`)
+            .send({
+                guestId: parent2Rsvp.body.guest.id,
+                guestToken: parent2Rsvp.body.guestToken,
+                choiceIndex: q0Wrong,
+            });
+
+        // Anti-cheat: before Host reveals, both team averages stay 0
+        const beforeReveal = await request(app).get(`/api/public/events/${eventId}/games`);
+        const openBattle = beforeReveal.body.games.find((g) => g.id === battleId);
+        expect(openBattle.state.teamStandings.kids.avgScore).toBe(0);
+        expect(openBattle.state.teamStandings.parents.avgScore).toBe(0);
+
+        // Host reveals -> Team Kids (1/1 correct) leads Team Parents (1/2 correct) by fair average!
+        const revealRes = await request(app)
+            .post(`/api/events/${eventId}/games/${battleId}/action`)
+            .set('Authorization', `Bearer ${hostToken}`)
+            .send({ action: 'reveal_answer' });
+        expect(revealRes.status).toBe(200);
+        const standings = revealRes.body.game.state.teamStandings;
+        expect(standings.kids.playerCount).toBe(1);
+        expect(standings.parents.playerCount).toBe(2);
+        expect(standings.kids.avgScore).toBeGreaterThan(standings.parents.avgScore);
+        expect(standings.leader).toBe('kids');
+    });
 });
