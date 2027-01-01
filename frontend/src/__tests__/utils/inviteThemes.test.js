@@ -3,6 +3,8 @@ import {
     INVITE_THEMES,
     getInviteTheme,
     parseLocalEventDate,
+    parseEventStartEndDates,
+    formatEventTimeRange,
     buildCleanWhatsAppInviteText,
     buildGoogleCalendarUrl,
 } from '../../utils/inviteThemes';
@@ -59,11 +61,52 @@ describe('Invite Themes & Viral Share Helpers', () => {
         expect(url).toContain('Melbourne');
     });
 
-    it('parses YYYY-MM-DD strings as exact local calendar dates without UTC off-by-one shift', () => {
+    it('parses YYYY-MM-DD and midnight-UTC Postgres timestamps as exact local calendar dates without 11 AM / off-by-one shift', () => {
         const parsed = parseLocalEventDate('2026-07-04');
         expect(parsed).not.toBeNull();
         expect(parsed.getFullYear()).toBe(2026);
         expect(parsed.getMonth()).toBe(6); // July (0-indexed)
         expect(parsed.getDate()).toBe(4);
+        expect(parsed.getHours()).toBe(0);
+
+        const parsedIsoMidnight = parseLocalEventDate('2027-01-10T00:00:00.000Z');
+        expect(parsedIsoMidnight.getFullYear()).toBe(2027);
+        expect(parsedIsoMidnight.getMonth()).toBe(0);
+        expect(parsedIsoMidnight.getDate()).toBe(10);
+        expect(parsedIsoMidnight.getHours()).toBe(0);
+
+        // Date-only event without explicit time defaults cleanly to 6:00 PM – 9:00 PM local (never 11:00 AM – 2:00 PM!)
+        const fallbackWindow = parseEventStartEndDates({ date: '2027-01-10T00:00:00.000Z' });
+        expect(fallbackWindow.start.getHours()).toBe(18);
+        expect(fallbackWindow.end.getHours()).toBe(21);
+    });
+
+    it('uses custom Start Time and End Time on invite text and calendar start/end range (including overnight events)', () => {
+        const customEvent = {
+            id: 'evt-bday-10',
+            title: "Avy's 10th Birthday",
+            date: '2027-01-10T00:00:00.000Z',
+            time: '4:00 PM',
+            time24: '16:00',
+            endTime: '7:30 PM',
+            endTime24: '19:30',
+        };
+
+        expect(formatEventTimeRange(customEvent)).toBe('4:00 PM – 7:30 PM');
+
+        const { start, end } = parseEventStartEndDates(customEvent);
+        expect(start.getHours()).toBe(16);
+        expect(start.getMinutes()).toBe(0);
+        expect(end.getHours()).toBe(19);
+        expect(end.getMinutes()).toBe(30);
+
+        // Overnight party (8:00 PM to 1:00 AM) advances end date by +1 day automatically
+        const overnight = parseEventStartEndDates({
+            date: '2027-01-10',
+            time24: '20:00',
+            endTime24: '01:00',
+        });
+        expect(overnight.end.getTime()).toBeGreaterThan(overnight.start.getTime());
+        expect(overnight.end.getHours()).toBe(1);
     });
 });

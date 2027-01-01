@@ -5,6 +5,7 @@ import {
     getInviteTheme,
     parseLocalEventDate,
     formatCleanVenueLine,
+    formatEventTimeRange,
     buildCleanWhatsAppInviteText,
 } from './inviteThemes';
 
@@ -269,7 +270,7 @@ export function renderInvitePosterSync(event, loadedBackdropImg = null) {
               year: 'numeric',
           })
         : 'Date TBD';
-    const timePart = event?.time || event?.data?.time;
+    const timePart = formatEventTimeRange(event);
     const whenLine = `📅  ${formattedDate}${timePart ? ` • ${timePart}` : ''}`;
     ctx.font = '700 27px system-ui, -apple-system, sans-serif';
     ctx.fillStyle = primaryTextColor;

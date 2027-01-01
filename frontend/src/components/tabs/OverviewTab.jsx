@@ -7,7 +7,7 @@ import AttendanceStatsWidget from '../AttendanceStatsWidget';
 import AIBudgetOptimizer from '../ai/AIBudgetOptimizer';
 import GenerateInviteModal from '../GenerateInviteModal';
 import EditEventModal from '../EditEventModal';
-import { getInviteTheme, getGroupInviteUrl, formatCleanVenueLine, parseLocalEventDate } from '../../utils/inviteThemes';
+import { getInviteTheme, getGroupInviteUrl, formatCleanVenueLine, formatEventTimeRange, parseLocalEventDate } from '../../utils/inviteThemes';
 import { computeEventHeadcountBreakdown } from '../../utils/guestBreakdownUtils';
 import { shareInvitePosterAndLink } from '../../utils/invitePosterShare';
 import CategoryTourWrapper from '../tours/CategoryTourWrapper';
@@ -370,7 +370,7 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                         {eventDate
                             ? eventDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
                             : 'Date TBD'}
-                        {(event.time || event.data?.time) ? ` • ${event.time || event.data?.time}` : ''}
+                        {formatEventTimeRange(event) ? ` • ${formatEventTimeRange(event)}` : ''}
                     </span>
                     {formatCleanVenueLine(event) && (
                         <>
@@ -399,15 +399,27 @@ const OverviewTab = ({ event, onTabChange, onEditEvent }) => {
                                 minHeight: 34,
                                 padding: '4px 11px',
                                 borderRadius: 999,
-                                border: '1px solid rgba(129, 140, 248, 0.4)',
-                                background: 'rgba(99, 102, 241, 0.14)',
-                                color: '#c7d2fe',
+                                border: formatEventTimeRange(event)
+                                    ? '1px solid rgba(129, 140, 248, 0.4)'
+                                    : '1.5px solid rgba(245, 158, 11, 0.65)',
+                                background: formatEventTimeRange(event)
+                                    ? 'rgba(99, 102, 241, 0.14)'
+                                    : 'rgba(245, 158, 11, 0.18)',
+                                color: formatEventTimeRange(event) ? '#c7d2fe' : '#fde68a',
                                 fontSize: '12.5px',
                                 fontWeight: 700,
                                 cursor: 'pointer',
                             }}
                         >
-                            <Pencil size={13} /> Edit Date &amp; Details
+                            {formatEventTimeRange(event) ? (
+                                <>
+                                    <Pencil size={13} /> Edit Date &amp; Time
+                                </>
+                            ) : (
+                                <>
+                                    <Clock size={13} /> Set Event Time
+                                </>
+                            )}
                         </button>
                     )}
                 </div>

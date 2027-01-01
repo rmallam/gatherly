@@ -2,7 +2,11 @@ import React, { useState, useEffect, useRef, useId } from 'react';
 import { X, Calendar, Clock, MapPin } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useBackButton } from '../hooks/useBackButton';
-import { formatCleanVenueLine } from '../utils/inviteThemes';
+import {
+    formatCleanVenueLine,
+    formatTime12Hour,
+    toTimeInputValue,
+} from '../utils/inviteThemes';
 import './EditEventModal.css';
 
 function toDateInputValue(rawDate) {
@@ -19,34 +23,11 @@ function toDateInputValue(rawDate) {
     return `${yyyy}-${mm}-${dd}`;
 }
 
-function toTimeInputValue(event) {
-    const raw24 = event?.time24 || event?.data?.time24;
-    if (raw24 && /^\d{2}:\d{2}$/.test(raw24)) {
-        return raw24;
-    }
-    const display = String(event?.time || event?.data?.time || '').trim();
-    if (!display || display.toUpperCase() === 'TBD') return '';
-    if (/^\d{2}:\d{2}$/.test(display)) return display;
-
-    const match12 = display.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-    if (match12) {
-        let hours = parseInt(match12[1], 10);
-        const mins = match12[2];
-        const period = match12[3].toUpperCase();
-        if (period === 'PM' && hours < 12) hours += 12;
-        if (period === 'AM' && hours === 12) hours = 0;
-        return `${String(hours).padStart(2, '0')}:${mins}`;
-    }
-    return '';
-}
-
-function formatTime12Hour(hhmm) {
+function addHoursToTime24(hhmm, hoursToAdd) {
     if (!hhmm || !/^\d{2}:\d{2}$/.test(hhmm)) return '';
     const [hStr, mStr] = hhmm.split(':');
-    const h = parseInt(hStr, 10);
-    const period = h >= 12 ? 'PM' : 'AM';
-    const hour12 = h % 12 === 0 ? 12 : h % 12;
-    return `${hour12}:${mStr} ${period}`;
+    const nextH = (parseInt(hStr, 10) + hoursToAdd) % 24;
+    return `${String(nextH).padStart(2, '0')}:${mStr}`;
 }
 
 const EditEventModal = ({ isOpen, onClose, event }) => {
@@ -58,6 +39,7 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
     const [title, setTitle] = useState('');
     const [date, setDate] = useState('');
     const [time24, setTime24] = useState('');
+    const [endTime24, setEndTime24] = useState('');
     const [location, setLocation] = useState('');
     const [description, setDescription] = useState('');
     const [isSaving, setIsSaving] = useState(false);
@@ -69,7 +51,18 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
         if (!isOpen || !event) return;
         setTitle(event.title || '');
         setDate(toDateInputValue(event.date));
-        setTime24(toTimeInputValue(event));
+        setTime24(
+            toTimeInputValue(
+                event.time24 || event.data?.time24,
+                event.time || event.data?.time
+            )
+        );
+        setEndTime24(
+            toTimeInputValue(
+                event.endTime24 || event.data?.endTime24,
+                event.endTime || event.data?.endTime
+            )
+        );
         setLocation(formatCleanVenueLine(event) || event.location || '');
         setDescription(event.description || '');
         setErrorMessage('');
@@ -121,6 +114,7 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
         try {
             const cleanLoc = location.trim();
             const formattedTime = formatTime12Hour(time24);
+            const formattedEndTime = time24 ? formatTime12Hour(endTime24) : '';
 
             // Exclude guests array from PUT payload while keeping existing extra fields intact
             const { guests: _guests, ...eventWithoutGuests } = event;
@@ -130,6 +124,8 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
                 date: date || null,
                 time: formattedTime || '',
                 time24: time24 || '',
+                endTime: formattedEndTime || '',
+                endTime24: time24 && endTime24 ? endTime24 : '',
                 location: cleanLoc || null,
                 venue: cleanLoc ? { name: '', address: cleanLoc } : null,
                 description: description.trim() || null,
@@ -208,23 +204,23 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
                     />
                 </div>
 
-                <div className="edit-event-row-2">
-                    <div className="edit-event-field">
-                        <label htmlFor={`${uid}-date`}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                                <Calendar size={14} /> Event Date
-                            </span>
-                        </label>
-                        <input
-                            id={`${uid}-date`}
-                            name="date"
-                            type="date"
-                            className="edit-event-input"
-                            value={date}
-                            onChange={(e) => setDate(e.target.value)}
-                        />
-                    </div>
+                <div className="edit-event-field">
+                    <label htmlFor={`${uid}-date`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <Calendar size={14} /> Event Date
+                        </span>
+                    </label>
+                    <input
+                        id={`${uid}-date`}
+                        name="date"
+                        type="date"
+                        className="edit-event-input"
+                        value={date}
+                        onChange={(e) => setDate(e.target.value)}
+                    />
+                </div>
 
+                <div className="edit-event-row-2">
                     <div className="edit-event-field">
                         <label htmlFor={`${uid}-time`}>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
@@ -240,7 +236,86 @@ const EditEventModal = ({ isOpen, onClose, event }) => {
                             onChange={(e) => setTime24(e.target.value)}
                         />
                     </div>
+
+                    <div className="edit-event-field">
+                        <label htmlFor={`${uid}-end-time`}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                <Clock size={14} /> End Time (Optional)
+                            </span>
+                        </label>
+                        <input
+                            id={`${uid}-end-time`}
+                            name="endTime"
+                            type="time"
+                            className="edit-event-input"
+                            value={endTime24}
+                            onChange={(e) => setEndTime24(e.target.value)}
+                        />
+                    </div>
                 </div>
+
+                {time24 && (
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '0.4rem',
+                            marginTop: '-0.35rem',
+                        }}
+                    >
+                        <span style={{ fontSize: '0.74rem', color: '#94a3b8', fontWeight: 600 }}>
+                            Quick duration:
+                        </span>
+                        {[2, 3, 4].map((hrs) => {
+                            const candidate = addHoursToTime24(time24, hrs);
+                            const active = endTime24 === candidate;
+                            return (
+                                <button
+                                    key={hrs}
+                                    type="button"
+                                    onClick={() => setEndTime24(candidate)}
+                                    style={{
+                                        minHeight: 30,
+                                        padding: '0 0.6rem',
+                                        borderRadius: 999,
+                                        border: active
+                                            ? '1px solid #818cf8'
+                                            : '1px solid rgba(148, 163, 184, 0.3)',
+                                        background: active
+                                            ? 'rgba(99, 102, 241, 0.28)'
+                                            : 'rgba(255, 255, 255, 0.05)',
+                                        color: active ? '#e0e7ff' : '#cbd5e1',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 700,
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    +{hrs} hrs ({formatTime12Hour(candidate)})
+                                </button>
+                            );
+                        })}
+                        {endTime24 && (
+                            <button
+                                type="button"
+                                onClick={() => setEndTime24('')}
+                                style={{
+                                    minHeight: 30,
+                                    padding: '0 0.55rem',
+                                    borderRadius: 999,
+                                    border: '1px solid rgba(148, 163, 184, 0.25)',
+                                    background: 'transparent',
+                                    color: '#94a3b8',
+                                    fontSize: '0.73rem',
+                                    fontWeight: 600,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Clear end
+                            </button>
+                        )}
+                    </div>
+                )}
 
                 <div className="edit-event-field">
                     <label htmlFor={`${uid}-location`}>

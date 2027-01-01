@@ -10,6 +10,8 @@ import {
     Download,
     Share2,
     RotateCcw,
+    Calendar,
+    Clock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
@@ -19,6 +21,10 @@ import {
     getInviteTheme,
     getGroupInviteUrl,
     formatCleanVenueLine,
+    parseLocalEventDate,
+    formatTime12Hour,
+    toTimeInputValue,
+    formatEventTimeRange,
 } from '../utils/inviteThemes';
 import {
     preloadBackdropImage,
@@ -28,6 +34,20 @@ import {
 import './GenerateInviteModal.css';
 
 const TONE_OPTIONS = ['Casual', 'Fun', 'Formal', 'Humorous'];
+
+function toStudioDateInput(rawDate) {
+    if (!rawDate) return '';
+    const str = String(rawDate);
+    if (/^\d{4}-\d{2}-\d{2}/.test(str)) {
+        return str.slice(0, 10);
+    }
+    const parsed = parseLocalEventDate(rawDate);
+    if (!parsed) return '';
+    const yyyy = parsed.getFullYear();
+    const mm = String(parsed.getMonth() + 1).padStart(2, '0');
+    const dd = String(parsed.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
 
 async function copyTextRobust(text) {
     try {
@@ -78,6 +98,19 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const [whatsappBlurb, setWhatsappBlurb] = useState(existingDesign.whatsappBlurb || '');
     const [backdropUrl, setBackdropUrl] = useState(existingDesign.backdropUrl || null);
     const [floatingEmojis, setFloatingEmojis] = useState(existingDesign.floatingEmojis || null);
+    const [studioDate, setStudioDate] = useState(() => toStudioDateInput(event?.date));
+    const [studioTime24, setStudioTime24] = useState(() =>
+        toTimeInputValue(
+            event?.time24 || event?.data?.time24,
+            event?.time || event?.data?.time
+        )
+    );
+    const [studioEndTime24, setStudioEndTime24] = useState(() =>
+        toTimeInputValue(
+            event?.endTime24 || event?.data?.endTime24,
+            event?.endTime || event?.data?.endTime
+        )
+    );
     const [guestPerks, setGuestPerks] = useState({
         allowOpenRsvp: existingDesign.guestPerks?.allowOpenRsvp !== false,
         askDietary: existingDesign.guestPerks?.askDietary !== false,
@@ -114,6 +147,19 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         setWhatsappBlurb(d.whatsappBlurb || '');
         setBackdropUrl(d.backdropUrl || null);
         setFloatingEmojis(d.floatingEmojis || null);
+        setStudioDate(toStudioDateInput(event.date));
+        setStudioTime24(
+            toTimeInputValue(
+                event.time24 || event.data?.time24,
+                event.time || event.data?.time
+            )
+        );
+        setStudioEndTime24(
+            toTimeInputValue(
+                event.endTime24 || event.data?.endTime24,
+                event.endTime || event.data?.endTime
+            )
+        );
         setGuestPerks({
             allowOpenRsvp: d.guestPerks?.allowOpenRsvp !== false,
             askDietary: d.guestPerks?.askDietary !== false,
@@ -180,6 +226,25 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const groupInviteUrl = getGroupInviteUrl(event.id);
     const previewEmojis = floatingEmojis || activeTheme.emojis;
     const cleanVenueText = formatCleanVenueLine(event);
+
+    const formattedStudioStart = formatTime12Hour(studioTime24);
+    const formattedStudioEnd = studioTime24 ? formatTime12Hour(studioEndTime24) : '';
+    const liveEventSchedule = {
+        date: studioDate || '',
+        time: formattedStudioStart || '',
+        time24: studioTime24 || '',
+        endTime: formattedStudioEnd || '',
+        endTime24: studioTime24 && studioEndTime24 ? studioEndTime24 : '',
+    };
+    const previewEventWithSchedule = {
+        ...event,
+        date: studioDate || event.date,
+        time: liveEventSchedule.time,
+        time24: liveEventSchedule.time24,
+        endTime: liveEventSchedule.endTime,
+        endTime24: liveEventSchedule.endTime24,
+    };
+    const previewTimeRange = formatEventTimeRange(previewEventWithSchedule);
 
     const buildCurrentDesignPayload = () => ({
         themeId,
@@ -293,7 +358,10 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${token}`,
                 },
-                body: JSON.stringify({ inviteDesign: payload }),
+                body: JSON.stringify({
+                    inviteDesign: payload,
+                    eventSchedule: liveEventSchedule,
+                }),
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error(data.error || 'Failed to save invite design');
@@ -339,7 +407,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const handleShareWhatsAppGroup = async () => {
         setErrorMessage('');
         const currentDesign = buildCurrentDesignPayload();
-        const eventWithDesign = { ...event, inviteDesign: currentDesign };
+        const eventWithDesign = { ...previewEventWithSchedule, inviteDesign: currentDesign };
         const prebuiltPoster = renderInvitePosterSync(eventWithDesign, backdropImgRef.current);
 
         // Save latest tweaks silently in parallel so transient user-gesture activation is never lost
@@ -358,7 +426,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
     const handleDownloadPoster = async () => {
         setErrorMessage('');
         const currentDesign = buildCurrentDesignPayload();
-        const eventWithDesign = { ...event, inviteDesign: currentDesign };
+        const eventWithDesign = { ...previewEventWithSchedule, inviteDesign: currentDesign };
         const localPoster = renderInvitePosterSync(eventWithDesign, backdropImgRef.current);
 
         persistDesign({ silent: true });
@@ -379,8 +447,9 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
         setStatusMessage('📥 Invite poster PNG downloaded!');
     };
 
-    const formattedPreviewDate = event.date
-        ? new Date(event.date).toLocaleDateString('en-US', {
+    const parsedPreviewDate = parseLocalEventDate(previewEventWithSchedule.date);
+    const formattedPreviewDate = parsedPreviewDate
+        ? parsedPreviewDate.toLocaleDateString('en-US', {
               weekday: 'short',
               month: 'short',
               day: 'numeric',
@@ -571,7 +640,7 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
                             >
                                 <strong>
                                     📅 {formattedPreviewDate}
-                                    {event.time ? ` • ${event.time}` : ''}
+                                    {previewTimeRange ? ` • ${previewTimeRange}` : ''}
                                 </strong>
                                 {cleanVenueText && (
                                     <span style={{ opacity: 0.9 }}>📍 {cleanVenueText}</span>
@@ -685,6 +754,94 @@ const GenerateInviteModal = ({ isOpen, onClose, event, onInviteGenerated }) => {
 
                 {/* RIGHT: AI Magic Controls, Theme Gallery & Guest Perks */}
                 <div className="invite-studio-controls">
+                    {/* 0. Quick Event Date, Start Time & End Time (Synced to Invite & Calendar) */}
+                    <fieldset className="invite-fieldset">
+                        <legend>📅 Event Date &amp; Time (Invite Card &amp; Calendar)</legend>
+                        <div
+                            style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))',
+                                gap: '0.55rem',
+                            }}
+                        >
+                            <div>
+                                <label
+                                    htmlFor={`${uid}-studio-date`}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        fontSize: '0.75rem',
+                                        color: '#cbd5e1',
+                                        marginBottom: 4,
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    <Calendar size={13} /> Date
+                                </label>
+                                <input
+                                    id={`${uid}-studio-date`}
+                                    name="eventDate"
+                                    type="date"
+                                    className="invite-studio-input"
+                                    style={{ colorScheme: 'dark' }}
+                                    value={studioDate}
+                                    onChange={(e) => setStudioDate(e.target.value)}
+                                />
+                            </div>
+                            <div>
+                                <label
+                                    htmlFor={`${uid}-studio-start-time`}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        fontSize: '0.75rem',
+                                        color: '#cbd5e1',
+                                        marginBottom: 4,
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    <Clock size={13} /> Start Time
+                                </label>
+                                <input
+                                    id={`${uid}-studio-start-time`}
+                                    name="eventStartTime"
+                                    type="time"
+                                    className="invite-studio-input"
+                                    style={{ colorScheme: 'dark' }}
+                                    value={studioTime24}
+                                    onChange={(e) => setStudioTime24(e.target.value)}
+                                />
+                            </div>
+                            <div>
+                                <label
+                                    htmlFor={`${uid}-studio-end-time`}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                        fontSize: '0.75rem',
+                                        color: '#cbd5e1',
+                                        marginBottom: 4,
+                                        fontWeight: 600,
+                                    }}
+                                >
+                                    <Clock size={13} /> End Time
+                                </label>
+                                <input
+                                    id={`${uid}-studio-end-time`}
+                                    name="eventEndTime"
+                                    type="time"
+                                    className="invite-studio-input"
+                                    style={{ colorScheme: 'dark' }}
+                                    value={studioEndTime24}
+                                    onChange={(e) => setStudioEndTime24(e.target.value)}
+                                />
+                            </div>
+                        </div>
+                    </fieldset>
+
                     {/* 1. AI Magic Copy & Theme Styler */}
                     <fieldset className="invite-fieldset">
                         <legend>1. Describe Your Vibe (AI Auto-Styles Copy &amp; Theme)</legend>

@@ -239,8 +239,9 @@ export function getInviteTheme(themeId) {
 }
 
 /**
- * Parses YYYY-MM-DD strings as local calendar dates (00:00 local time)
- * instead of UTC midnight, preventing 1-day-early shifts in Western timezones.
+ * Parses YYYY-MM-DD (and midnight-UTC YYYY-MM-DDT00:00:00.000Z date-only rows from Postgres)
+ * as local calendar dates (00:00 local time) instead of UTC midnight, preventing
+ * 1-day-early shifts in Western timezones and 11:00 AM shifts in Australia (UTC+11).
  */
 export function parseLocalEventDate(raw) {
     if (!raw) return null;
@@ -248,12 +249,74 @@ export function parseLocalEventDate(raw) {
         return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
     }
     const str = String(raw).trim();
-    const ymd = str.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const ymd = str.match(
+        /^(\d{4})-(\d{2})-(\d{2})(?:[T\s]00:00(?::00(?:\.0+)?(?:Z|\+00:?00)?)?)?$/
+    );
     if (ymd) {
         return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 0, 0, 0, 0);
     }
     const parsed = new Date(str);
     return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function parseClockTimeToHoursMinutes(raw) {
+    if (!raw) return null;
+    const str = String(raw).trim();
+    if (!str || str.toUpperCase() === 'TBD') return null;
+
+    const match12 = str.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
+    if (match12) {
+        let hours = parseInt(match12[1], 10);
+        const minutes = parseInt(match12[2], 10);
+        if (hours < 1 || hours > 12 || minutes < 0 || minutes > 59) return null;
+        const period = match12[3].toUpperCase();
+        if (period === 'PM' && hours < 12) hours += 12;
+        if (period === 'AM' && hours === 12) hours = 0;
+        return { hours, minutes };
+    }
+
+    const match24 = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (match24) {
+        const hours = parseInt(match24[1], 10);
+        const minutes = parseInt(match24[2], 10);
+        if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+        return { hours, minutes };
+    }
+    return null;
+}
+
+export function formatTime12Hour(raw) {
+    const parsed = parseClockTimeToHoursMinutes(raw);
+    if (!parsed) return '';
+    const period = parsed.hours >= 12 ? 'PM' : 'AM';
+    const hour12 = parsed.hours % 12 === 0 ? 12 : parsed.hours % 12;
+    return `${hour12}:${String(parsed.minutes).padStart(2, '0')} ${period}`;
+}
+
+export function toTimeInputValue(raw24, rawDisplay) {
+    const parsed =
+        parseClockTimeToHoursMinutes(raw24) || parseClockTimeToHoursMinutes(rawDisplay);
+    if (!parsed) return '';
+    return `${String(parsed.hours).padStart(2, '0')}:${String(parsed.minutes).padStart(2, '0')}`;
+}
+
+export function formatEventTimeRange(event) {
+    if (!event) return '';
+    const rawStart =
+        event.time24 || event.data?.time24 || event.time || event.data?.time || '';
+    const rawEnd =
+        event.endTime24 || event.data?.endTime24 || event.endTime || event.data?.endTime || '';
+    const startDisplay =
+        formatTime12Hour(rawStart) ||
+        (String(rawStart).trim().toUpperCase() !== 'TBD' ? String(rawStart).trim() : '');
+    const endDisplay =
+        formatTime12Hour(rawEnd) ||
+        (String(rawEnd).trim().toUpperCase() !== 'TBD' ? String(rawEnd).trim() : '');
+
+    if (startDisplay && endDisplay) {
+        return `${startDisplay} – ${endDisplay}`;
+    }
+    return startDisplay || '';
 }
 
 export function getPublicAppBaseUrl() {
@@ -322,7 +385,7 @@ export function buildCleanWhatsAppInviteText(event, inviteUrl, guestName = '') {
               day: 'numeric',
           })
         : '';
-    const timeStr = event?.time || event?.data?.time || '';
+    const timeStr = formatEventTimeRange(event);
     const whenLine = [dateStr, timeStr].filter(Boolean).join(' at ');
     const whereLine =
         event?.venue?.name || event?.data?.venue?.name || event?.location || '';
@@ -345,31 +408,33 @@ export function buildCleanWhatsAppInviteText(event, inviteUrl, guestName = '') {
     }\n\n${ctaLine}\n👉 ${inviteUrl}`;
 }
 
-function parseEventStartEndDates(event) {
+export function parseEventStartEndDates(event) {
     const baseDate = parseLocalEventDate(event?.date) || new Date(Date.now() + 7 * 86400000);
     const start = new Date(baseDate);
-    const rawTime = event?.time || event?.data?.time || '';
+    const parsedStart = parseClockTimeToHoursMinutes(
+        event?.time24 || event?.data?.time24 || event?.time || event?.data?.time || ''
+    );
 
-    if (rawTime) {
-        const match12 = rawTime.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-        const match24 = rawTime.match(/^(\d{1,2}):(\d{2})/);
-        if (match12) {
-            let h = parseInt(match12[1], 10);
-            const m = parseInt(match12[2], 10);
-            const ampm = match12[3].toUpperCase();
-            if (ampm === 'PM' && h < 12) h += 12;
-            if (ampm === 'AM' && h === 12) h = 0;
-            start.setHours(h, m, 0, 0);
-        } else if (match24) {
-            start.setHours(parseInt(match24[1], 10), parseInt(match24[2], 10), 0, 0);
-        } else {
-            start.setHours(18, 0, 0, 0);
-        }
+    if (parsedStart) {
+        start.setHours(parsedStart.hours, parsedStart.minutes, 0, 0);
     } else if (start.getHours() === 0 && start.getMinutes() === 0) {
         start.setHours(18, 0, 0, 0);
     }
 
-    const end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+    const parsedEnd = parseClockTimeToHoursMinutes(
+        event?.endTime24 || event?.data?.endTime24 || event?.endTime || event?.data?.endTime || ''
+    );
+    let end;
+    if (parsedEnd) {
+        end = new Date(start);
+        end.setHours(parsedEnd.hours, parsedEnd.minutes, 0, 0);
+        if (end.getTime() <= start.getTime()) {
+            end.setDate(end.getDate() + 1);
+        }
+    } else {
+        end = new Date(start.getTime() + 3 * 60 * 60 * 1000);
+    }
+
     return { start, end };
 }
 

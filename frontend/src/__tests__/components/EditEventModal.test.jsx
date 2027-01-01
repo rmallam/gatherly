@@ -42,14 +42,17 @@ describe('EditEventModal', () => {
 
         const dateInput = screen.getByLabelText(/Event Date/i);
         const timeInput = screen.getByLabelText(/Start Time/i);
+        const endTimeInput = screen.getByLabelText(/End Time/i);
         const locInput = screen.getByLabelText(/Location \/ Address/i);
 
         expect(dateInput.value).toBe('2027-01-07');
         expect(timeInput.value).toBe('17:00');
+        expect(endTimeInput.value).toBe('');
         expect(locInput.value).toBe('42 Example St, Melbourne VIC 3000');
 
         fireEvent.change(dateInput, { target: { value: '2027-01-09' } });
         fireEvent.change(timeInput, { target: { value: '18:30' } });
+        fireEvent.change(endTimeInput, { target: { value: '22:00' } });
         fireEvent.change(locInput, { target: { value: '100 Harbour Esplanade, Docklands VIC' } });
 
         fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
@@ -62,6 +65,8 @@ describe('EditEventModal', () => {
                     date: '2027-01-09',
                     time: '6:30 PM',
                     time24: '18:30',
+                    endTime: '10:00 PM',
+                    endTime24: '22:00',
                     location: '100 Harbour Esplanade, Docklands VIC',
                     venue: { name: '', address: '100 Harbour Esplanade, Docklands VIC' },
                 })

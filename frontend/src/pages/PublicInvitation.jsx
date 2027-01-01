@@ -11,6 +11,7 @@ import API_URL from '../config/api';
 import {
     getInviteTheme,
     parseLocalEventDate,
+    formatEventTimeRange,
     buildGoogleCalendarUrl,
     downloadIcsCalendarFile,
 } from '../utils/inviteThemes';
@@ -1335,8 +1336,8 @@ const PublicInvitation = () => {
                                             day: 'numeric',
                                             year: 'numeric',
                                         })}
-                                        {(event.time || event.data?.time) && (
-                                            <span> • {event.time || event.data?.time}</span>
+                                        {formatEventTimeRange(event) && (
+                                            <span> • {formatEventTimeRange(event)}</span>
                                         )}
                                     </div>
                                 </div>

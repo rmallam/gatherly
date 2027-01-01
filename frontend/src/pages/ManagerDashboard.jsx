@@ -2,13 +2,17 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { useAuth } from '../context/AuthContext';
-import { Plus, Trash2, Calendar, ChevronRight, MapPin, Users, Sparkles, CheckCircle, ArrowRight, AlertCircle, ScanLine } from 'lucide-react';
+import { Plus, Trash2, Calendar, Clock, ChevronRight, MapPin, Users, Sparkles, CheckCircle, ArrowRight, AlertCircle, ScanLine } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import RateAppService from '../services/RateAppService';
 import UpgradeModal from '../components/UpgradeModal';
 import { FEATURES } from '../config/features';
 import { countries } from '../utils/currencyUtils';
-import { parseLocalEventDate } from '../utils/inviteThemes';
+import {
+    parseLocalEventDate,
+    formatTime12Hour,
+    formatEventTimeRange,
+} from '../utils/inviteThemes';
 import { useBackButton } from '../hooks/useBackButton';
 import LocationAutocomplete from '../components/common/LocationAutocomplete';
 import DashboardTour from '../components/tours/DashboardTour';
@@ -54,7 +58,15 @@ const ManagerDashboard = () => {
     }, []);
 
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [newEvent, setNewEvent] = useState({ title: '', description: '', date: '', location: '', country: 'US' });
+    const [newEvent, setNewEvent] = useState({
+        title: '',
+        description: '',
+        date: '',
+        time24: '',
+        endTime24: '',
+        location: '',
+        country: 'US',
+    });
     const [filter, setFilter] = useState('upcoming'); // 'upcoming', 'past'
     const [error, setError] = useState('');
     // Safety cleanup for confetti
@@ -82,7 +94,15 @@ const ManagerDashboard = () => {
 
         setIsSubmitting(true);
         try {
-            const createdEvent = await createEvent(newEvent);
+            const formattedStartTime = formatTime12Hour(newEvent.time24);
+            const formattedEndTime = newEvent.time24 ? formatTime12Hour(newEvent.endTime24) : '';
+            const createdEvent = await createEvent({
+                ...newEvent,
+                time: formattedStartTime || '',
+                time24: newEvent.time24 || '',
+                endTime: formattedEndTime || '',
+                endTime24: newEvent.time24 && newEvent.endTime24 ? newEvent.endTime24 : '',
+            });
 
             // Celebration confetti!
             confetti({
@@ -93,7 +113,15 @@ const ManagerDashboard = () => {
                 zIndex: 2000 // Ensure it's on top
             });
 
-            setNewEvent({ title: '', description: '', date: '', location: '', country: 'US' });
+            setNewEvent({
+                title: '',
+                description: '',
+                date: '',
+                time24: '',
+                endTime24: '',
+                location: '',
+                country: 'US',
+            });
             setIsCreating(false);
 
             // Navigate to the newly created event
@@ -262,13 +290,76 @@ const ManagerDashboard = () => {
                                         {/* Date */}
                                         <div className="create-event-list-row">
                                             <Calendar size={18} color="#a1a1aa" className="row-icon" />
-                                            <input
-                                                type="date"
-                                                value={newEvent.date}
-                                                onChange={(e) => setNewEvent({ ...newEvent, date: e.target.value })}
-                                                className="create-event-list-input"
-                                                placeholder="Select Date"
-                                            />
+                                            <div className="create-event-stacked-field">
+                                                <label
+                                                    htmlFor="create-event-date"
+                                                    className="create-event-sublabel"
+                                                >
+                                                    Event Date
+                                                </label>
+                                                <input
+                                                    id="create-event-date"
+                                                    name="date"
+                                                    type="date"
+                                                    value={newEvent.date}
+                                                    onChange={(e) =>
+                                                        setNewEvent({
+                                                            ...newEvent,
+                                                            date: e.target.value,
+                                                        })
+                                                    }
+                                                    className="create-event-list-input create-event-compact-input"
+                                                />
+                                            </div>
+                                        </div>
+
+                                        {/* Start & End Time (Used on Invite Card & Calendar Invite) */}
+                                        <div className="create-event-list-row">
+                                            <Clock size={18} color="#a1a1aa" className="row-icon" />
+                                            <div className="create-event-time-grid">
+                                                <div className="create-event-stacked-field">
+                                                    <label
+                                                        htmlFor="create-event-start-time"
+                                                        className="create-event-sublabel"
+                                                    >
+                                                        Start Time
+                                                    </label>
+                                                    <input
+                                                        id="create-event-start-time"
+                                                        name="time"
+                                                        type="time"
+                                                        value={newEvent.time24 || ''}
+                                                        onChange={(e) =>
+                                                            setNewEvent({
+                                                                ...newEvent,
+                                                                time24: e.target.value,
+                                                            })
+                                                        }
+                                                        className="create-event-list-input create-event-compact-input"
+                                                    />
+                                                </div>
+                                                <div className="create-event-stacked-field">
+                                                    <label
+                                                        htmlFor="create-event-end-time"
+                                                        className="create-event-sublabel"
+                                                    >
+                                                        End Time (Optional)
+                                                    </label>
+                                                    <input
+                                                        id="create-event-end-time"
+                                                        name="endTime"
+                                                        type="time"
+                                                        value={newEvent.endTime24 || ''}
+                                                        onChange={(e) =>
+                                                            setNewEvent({
+                                                                ...newEvent,
+                                                                endTime24: e.target.value,
+                                                            })
+                                                        }
+                                                        className="create-event-list-input create-event-compact-input"
+                                                    />
+                                                </div>
+                                            </div>
                                         </div>
                                         
                                         {/* Location */}
@@ -413,6 +504,12 @@ const ManagerDashboard = () => {
                                                     )}
                                                 </div>
                                                 <div className="event-list-meta">
+                                                    {formatEventTimeRange(event) && (
+                                                        <div>{formatEventTimeRange(event)}</div>
+                                                    )}
+                                                    {!isGuest && formatEventTimeRange(event) && (
+                                                        <span>•</span>
+                                                    )}
                                                     {!isGuest && (
                                                         <div>
                                                             {event.guests?.length || 0} {event.guests?.length === 1 ? 'guest' : 'guests'}

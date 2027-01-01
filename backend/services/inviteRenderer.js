@@ -437,7 +437,9 @@ export async function renderInviteCardPng(event, { mode = 'og' } = {}) {
 
     const parseSafeDate = (raw) => {
         if (!raw) return null;
-        const m = String(raw).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        const m = String(raw)
+            .trim()
+            .match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s]00:00(?::00(?:\.0+)?(?:Z|\+00:?00)?)?)?$/);
         const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0) : new Date(raw);
         return Number.isNaN(d.getTime()) ? null : d;
     };
@@ -450,7 +452,9 @@ export async function renderInviteCardPng(event, { mode = 'og' } = {}) {
               year: 'numeric',
           })
         : 'Date TBD';
-    const timeStr = event.time || eventData.time || '';
+    const startTimeStr = event.time || eventData.time || '';
+    const endTimeStr = event.endTime || eventData.endTime || '';
+    const timeStr = startTimeStr && endTimeStr ? `${startTimeStr} – ${endTimeStr}` : startTimeStr;
     const dateAndTime = escapeXml(timeStr ? `${formattedDate} • ${timeStr}` : formattedDate);
 
     const venueObj = event.venue || eventData.venue;

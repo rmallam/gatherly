@@ -911,6 +911,35 @@ router.put('/events/:id/invite-design', authMiddleware, async (req, res) => {
             inviteDesign: mergedDesign,
         };
 
+        // Optional inline Date & Start/End Time update from AI Invite Studio
+        const sched = req.body?.eventSchedule;
+        if (sched && typeof sched === 'object') {
+            if (sched.time !== undefined) {
+                updatedData.time = sanitizeText(sched.time, 24) || '';
+            }
+            if (sched.time24 !== undefined) {
+                updatedData.time24 = /^\d{2}:\d{2}$/.test(String(sched.time24 || ''))
+                    ? String(sched.time24)
+                    : '';
+            }
+            if (sched.endTime !== undefined) {
+                updatedData.endTime = sanitizeText(sched.endTime, 24) || '';
+            }
+            if (sched.endTime24 !== undefined) {
+                updatedData.endTime24 = /^\d{2}:\d{2}$/.test(String(sched.endTime24 || ''))
+                    ? String(sched.endTime24)
+                    : '';
+            }
+            if (sched.date !== undefined) {
+                const rawDateStr = String(sched.date || '').trim();
+                if (!rawDateStr) {
+                    await query('UPDATE events SET date = NULL WHERE id = $1', [eventId]);
+                } else if (/^\d{4}-\d{2}-\d{2}$/.test(rawDateStr)) {
+                    await query('UPDATE events SET date = $1 WHERE id = $2', [rawDateStr, eventId]);
+                }
+            }
+        }
+
         await persistEventInviteData(eventId, updatedData, coverImageUrl);
 
         res.json({
@@ -1005,6 +1034,9 @@ router.get('/public/events/:id', publicEventReadLimiter, async (req, res) => {
             title: rawEvent.title,
             date: rawEvent.date,
             time: eventJsonData.time || null,
+            time24: eventJsonData.time24 || null,
+            endTime: eventJsonData.endTime || null,
+            endTime24: eventJsonData.endTime24 || null,
             location: rawEvent.location || null,
             description: rawEvent.description || null,
             country: rawEvent.country || eventJsonData.country || null,
